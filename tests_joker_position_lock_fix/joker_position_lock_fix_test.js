@@ -226,7 +226,7 @@ test('4. Joker privilege bypasses the position cap while preserving normal pick 
   players.pf0 = player('pf0', { position: 'PF', overall: 80 });
   seasons.s1.playerDraftPicks = seedForP1Turn(players, ['pg0', 'sg0', 'sf0', 'pf0', 'c1', 'c2']);
   const { AdminActions } = makeDataSandbox(seasons, players);
-  const result = AdminActions.makeDraftPick('s1', 'candidateC', { privilegeType: 'joker' });
+  const result = AdminActions.makeDraftPick('s1', 'candidateC', { privilegeType: 'joker', effectivePosition: 'PG' });
   assert.strictEqual(result.privilegeType, 'joker');
 });
 
@@ -276,7 +276,7 @@ test('8. Joker pick bypasses position cap while preserving the standard-pick val
   players.c0 = player('c0', { position: 'C', overall: 80 });
   seasons.s1.playerDraftPicks = seedForP1Turn(players, ['pg0', 'sg0', 'sf0', 'pf1', 'c0', 'pf2']);
   const { AdminActions } = makeDataSandbox(seasons, players);
-  const result = AdminActions.makeDraftPick('s1', 'candidateC', { privilegeType: 'joker' });
+  const result = AdminActions.makeDraftPick('s1', 'candidateC', { privilegeType: 'joker', effectivePosition: 'PG' });
   assert.strictEqual(result.privilegeType, 'joker');
 });
 

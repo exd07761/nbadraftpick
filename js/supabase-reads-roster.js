@@ -51,6 +51,7 @@
 
 const SupabaseReadsRoster = (() => {
   function getEffectivePosition(entry, player) {
+    if (entry.effectivePosition) return entry.effectivePosition;
     if (entry.isJoker && entry.jokerPosition) return entry.jokerPosition;
     return player ? player.position : undefined;
   }

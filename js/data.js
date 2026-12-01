@@ -680,6 +680,7 @@ function getPlayerClassificationInfo(season, playerId) {
  * otherwise the player's normal position.
  */
 function getEffectivePosition(entry, player) {
+  if (entry.effectivePosition) return entry.effectivePosition;
   if (entry.isJoker && entry.jokerPosition) return entry.jokerPosition;
   if (entry.rosterPosition) return entry.rosterPosition;
   return player ? player.position : undefined;
@@ -4363,7 +4364,10 @@ const AdminActions = {
       if (!privilege) privilege = { type: privilegeType, status: "available", source: "direct", history: [] };
     }
     const usesPrivilege = !!privilegeType;
-    const effectivePosition = usesPrivilege ? null : getEffectivePosition({}, player);
+    const effectivePosition = usesPrivilege ? (options.effectivePosition || options.jokerPosition) : getEffectivePosition({}, player);
+    if (usesPrivilege && !CORE_POSITIONS.includes(effectivePosition)) {
+      throw new Error("Choose a position (PG, SG, SF, PF, or C) for a Joker or Ace Pick.");
+    }
 
     // ── Phase 4B: mandatory first-five-positions rule ───────────────────
     // Enforced here at the data layer (not just in the UI) so the rule
@@ -4494,6 +4498,7 @@ const AdminActions = {
       // the season entitlement and its audit trail live in draftPrivileges.
       ...(isJoker && { isJoker: true }),
       ...(privilegeType && { privilegeType }),
+      ...(usesPrivilege && { effectivePosition }),
     });
 
     if (usesPrivilege) {
@@ -4521,6 +4526,7 @@ const AdminActions = {
         draftSlot: nextDraftSlot,
         ...(isJoker && { isJoker: true }),
         ...(privilegeType && { privilegeType }),
+        ...(usesPrivilege && { effectivePosition }),
       });
     }
     // Refresh the bonusPicks mirror (see season.bonusPicks doc comment) now
@@ -5612,6 +5618,7 @@ const AdminActions = {
         // Absent for every normal pick, exactly as before this feature.
         ...(pick.isJoker && { isJoker: true, jokerPosition: pick.jokerPosition }),
         ...(pick.privilegeType && { privilegeType: pick.privilegeType }),
+        ...(pick.effectivePosition && { effectivePosition: pick.effectivePosition }),
       });
     }
 
