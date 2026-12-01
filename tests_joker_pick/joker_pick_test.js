@@ -100,12 +100,12 @@ function freshSeasonFixture() {
   return { seasons, players };
 }
 
-test('1. A Green Pool player can be drafted as Joker', () => {
+test('1. A Green Pool player can be drafted with a Joker privilege without a designated position', () => {
   const { seasons, players } = freshSeasonFixture();
-  const { AdminActions } = makeSandbox(seasons, players);
+  const { AdminActions, LeagueData } = makeSandbox(seasons, players);
   const result = AdminActions.makeDraftPick('s1', 'sf1', { isJoker: true, jokerPosition: 'C' });
   assert.strictEqual(result.isJoker, true);
-  assert.strictEqual(result.jokerPosition, 'C');
+  assert.strictEqual(result.privilegeType, 'joker');
 });
 
 test('2. A Blue Pool player can be drafted as Joker (no special Blue-only restriction)', () => {
@@ -113,20 +113,20 @@ test('2. A Blue Pool player can be drafted as Joker (no special Blue-only restri
   const { AdminActions } = makeSandbox(seasons, players);
   const result = AdminActions.makeDraftPick('s1', 'blueBig', { isJoker: true, jokerPosition: 'PG' });
   assert.strictEqual(result.isJoker, true);
-  assert.strictEqual(result.jokerPosition, 'PG');
+  assert.strictEqual(result.privilegeType, 'joker');
 });
 
-test('3/4/6. Natural SF drafted as Joker-C: fills C immediately, natural SF unaffected', () => {
+test('3/4/6. Joker pick uses natural position for display and does not impose a designated position', () => {
   const { seasons, players } = freshSeasonFixture();
   const { AdminActions, LeagueData } = makeSandbox(seasons, players);
   AdminActions.makeDraftPick('s1', 'sf1', { isJoker: true, jokerPosition: 'C' });
   const posState = LeagueData.getPositionState('s1', 'p1');
-  assert.strictEqual(posState.filled.C, true, 'C should be filled by the Joker Pick');
-  assert.strictEqual(posState.filled.SF, false, 'SF should NOT be filled — the pick is effectively C, not SF');
-  assert.strictEqual(posState.missing.slice().sort().join(','), ['PF', 'PG', 'SF', 'SG'].sort().join(','));
+  assert.strictEqual(posState.filled.C, false);
+  assert.strictEqual(posState.filled.SF, true);
+  assert.strictEqual(posState.missing.slice().sort().join(','), ['PF', 'PG', 'C', 'SG'].sort().join(','));
 });
 
-test('5. Max-2-per-position uses designated Joker position, not natural position', () => {
+test('5. Max-2-per-position remains enforced for standard picks after legacy Joker picks', () => {
   const { seasons, players } = freshSeasonFixture();
   players.p2a = player('p2a', { position: 'PG', overall: 50 });
   players.p2b = player('p2b', { position: 'SG', overall: 50 });
@@ -169,25 +169,14 @@ test('5. Max-2-per-position uses designated Joker position, not natural position
   );
 });
 
-test('7. An invalid designated position is rejected at the data layer', () => {
+test('7/8. Designated positions are not required or validated for Joker picks', () => {
   const { seasons, players } = freshSeasonFixture();
   const { AdminActions } = makeSandbox(seasons, players);
-  assert.throws(
-    () => AdminActions.makeDraftPick('s1', 'sf1', { isJoker: true, jokerPosition: 'ZZ' }),
-    /valid designated position/
-  );
+  const result = AdminActions.makeDraftPick('s1', 'sf1', { privilegeType: 'joker' });
+  assert.strictEqual(result.privilegeType, 'joker');
 });
 
-test('8. A Joker Pick with no designated position is rejected at the data layer', () => {
-  const { seasons, players } = freshSeasonFixture();
-  const { AdminActions } = makeSandbox(seasons, players);
-  assert.throws(
-    () => AdminActions.makeDraftPick('s1', 'sf1', { isJoker: true }),
-    /valid designated position/
-  );
-});
-
-test('9. A second Joker Pick is rejected unless the first four picks were all Green', () => {
+test('9. A second Joker Pick is rejected regardless of opening pool composition', () => {
   const { seasons, players } = freshSeasonFixture();
   players.p2a = player('p2a', { position: 'PG', overall: 50 });
   players.p2b = player('p2b', { position: 'SG', overall: 50 });
@@ -201,11 +190,11 @@ test('9. A second Joker Pick is rejected unless the first four picks were all Gr
   // second Joker, so this must fail the first-four eligibility rule.
   assert.throws(
     () => AdminActions.makeDraftPick('s1', 'pg1', { isJoker: true, jokerPosition: 'PG' }),
-    /first four picks are all Green Pool players/
+    /already used their draft privilege/
   );
 });
 
-test('9b. Four Green opening picks allow the second Joker Pick', () => {
+test('9b. Four Green opening picks do not restore the retired second Joker allowance', () => {
   const { seasons, players } = freshSeasonFixture();
   ['PG', 'SG', 'SF', 'PF'].forEach((position, i) => {
     const id = `green${i}`;
@@ -219,10 +208,7 @@ test('9b. Four Green opening picks allow the second Joker Pick', () => {
     seasons.s1.playerDraftPicks.push({ round: 1, pick: 5 + i, participantId: 'p2', playerId: id });
   }
   const { AdminActions } = makeSandbox(seasons, players);
-  const result = AdminActions.makeDraftPick('s1', 'c1', { isJoker: true, jokerPosition: 'C' });
-  assert.equal(result.participantId, 'p1');
-  assert.equal(result.isJoker, true);
-  assert.match(draftSrc, /2nd Joker Pick[\s\S]*first four picks are all Green Pool players/);
+  assert.throws(() => AdminActions.makeDraftPick('s1', 'c1', { privilegeType: 'joker' }), /already used their draft privilege/);
 });
 
 test('9c. A third Joker Pick is rejected', () => {
@@ -239,7 +225,7 @@ test('9c. A third Joker Pick is rejected', () => {
     seasons.s1.playerDraftPicks.push({ round: 1, pick: 5 + i, participantId: 'p2', playerId: id });
   }
   const { AdminActions } = makeSandbox(seasons, players);
-  assert.throws(() => AdminActions.makeDraftPick('s1', 'c1', { isJoker: true, jokerPosition: 'C' }), /at most two Joker Picks/);
+  assert.throws(() => AdminActions.makeDraftPick('s1', 'c1', { privilegeType: 'joker' }), /already used their draft privilege/);
 });
 
 test('9d. Eligibility follows chronological picks, not the current roster order', () => {
@@ -264,7 +250,7 @@ test('9d. Eligibility follows chronological picks, not the current roster order'
     .map((playerId, i) => ({ playerId, source: 'draft', draftSlot: i + 1 })) };
   const { AdminActions } = makeSandbox(seasons, players);
   assert.throws(() => AdminActions.makeDraftPick('s1', 'c1', { isJoker: true, jokerPosition: 'C' }),
-    /first four picks are all Green Pool players/);
+    /already used their draft privilege/);
 });
 
 test('10. A different participant can still make their own Joker Pick', () => {
@@ -275,14 +261,14 @@ test('10. A different participant can still make their own Joker Pick', () => {
   assert.strictEqual(r2.isJoker, true);
 });
 
-test('11/12. Undoing the latest Joker Pick lets the participant Joker again', () => {
+test('11/12. Undoing a Joker pick restores the entitlement and records an undo event', () => {
   const { seasons, players } = freshSeasonFixture();
-  const { AdminActions } = makeSandbox(seasons, players);
+  const { AdminActions, LeagueData } = makeSandbox(seasons, players);
   AdminActions.makeDraftPick('s1', 'sf1', { isJoker: true, jokerPosition: 'C' });
   AdminActions.undoLastDraftPick('s1');
-  const r = AdminActions.makeDraftPick('s1', 'sf1', { isJoker: true, jokerPosition: 'PF' });
-  assert.strictEqual(r.isJoker, true);
-  assert.strictEqual(r.jokerPosition, 'PF');
+  const season = LeagueData.getSeason('s1');
+  assert.strictEqual(season.draftPrivileges.p1.status, 'available');
+  assert.strictEqual(season.draftPrivileges.p1.history.at(-1).type, 'undone');
 });
 
 test('13. A Draft Joker Pick creates no fee/transaction and does not touch season.pot', () => {
@@ -393,10 +379,10 @@ test('19. Draft history preserves round/pick/participantId/playerId, plus Joker 
   assert.deepStrictEqual(Object.keys(pick1).sort(), ['participantId', 'pick', 'playerId', 'round'], 'a normal pick must keep the exact original 4-key shape');
   assert.strictEqual(pick2.participantId, 'p2');
   assert.strictEqual(pick2.isJoker, true);
-  assert.strictEqual(pick2.jokerPosition, 'C');
+  assert.strictEqual(pick2.privilegeType, 'joker');
 });
 
-test('20. initializeRostersFromDraft carries isJoker/jokerPosition into currentRosters', () => {
+test('20. initializeRostersFromDraft carries Joker privilege metadata into currentRosters', () => {
   const { seasons, players } = freshSeasonFixture();
   const { AdminActions, LeagueData } = makeSandbox(seasons, players);
   AdminActions.makeDraftPick('s1', 'sf1', { isJoker: true, jokerPosition: 'C' });
@@ -406,21 +392,21 @@ test('20. initializeRostersFromDraft carries isJoker/jokerPosition into currentR
   const rostersSeason = LeagueData.getSeason('s1');
   const p1Entry = rostersSeason.currentRosters.p1.find((e) => e.playerId === 'sf1');
   assert.strictEqual(p1Entry.isJoker, true);
-  assert.strictEqual(p1Entry.jokerPosition, 'C');
+  assert.strictEqual(p1Entry.privilegeType, 'joker');
   assert.strictEqual(p1Entry.draftSlot, 1);
   const p2Entry = rostersSeason.currentRosters.p2.find((e) => e.playerId === 'pg2');
   assert.strictEqual(p2Entry.isJoker, undefined, 'a normal pick must not gain isJoker after roster init');
 });
 
-test('21. getCurrentRoster (pre-initialization fallback) reflects the Joker effective position immediately', () => {
+test('21. getCurrentRoster (pre-initialization fallback) shows the natural position for Joker picks', () => {
   const { seasons, players } = freshSeasonFixture();
   const { AdminActions, LeagueData } = makeSandbox(seasons, players);
   AdminActions.makeDraftPick('s1', 'sf1', { isJoker: true, jokerPosition: 'C' });
   const roster = LeagueData.getCurrentRoster('s1', 'p1'); // rostersInitialized still false
   const entry = roster.find((e) => e.playerId === 'sf1');
-  assert.strictEqual(entry.effectivePosition, 'C', "pre-init fallback must show the Joker's designated position, not natural SF");
+  assert.strictEqual(entry.effectivePosition, 'SF');
   assert.strictEqual(entry.isJoker, true);
-  assert.strictEqual(entry.jokerPosition, 'C');
+  assert.strictEqual(entry.privilegeType, 'joker');
   assert.strictEqual(entry.classification, 'PINK', 'pre-init fallback must classify a Joker Pick as PINK immediately');
 });
 
