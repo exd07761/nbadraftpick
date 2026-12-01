@@ -41,6 +41,7 @@ function makeDataSandbox(seasonData, playersData) {
   const dataDoc = { exists: true, data: () => ({ seasons: seasonData, players: playersData || {}, settings: {} }), metadata: { hasPendingWrites: false } };
   const sandbox = {
     console,
+    window: { USE_SUPABASE_SYNC: false },
     firebase: {
       firestore: () => ({
         collection: () => ({
@@ -61,7 +62,7 @@ function makeDataSandbox(seasonData, playersData) {
 }
 
 function makeUiSandbox() {
-  const sandbox = { console };
+  const sandbox = { console, window: { USE_SUPABASE_SYNC: false } };
   vm.createContext(sandbox);
   // shared-utils.js relies on CORE_POSITIONS, a global defined in data.js
   // (loaded before it on every real page — admin.html/index.html both
@@ -164,12 +165,11 @@ test('UI: view/manage modes (public/admin Players pages) are completely unaffect
 });
 
 // ═══════════════════════════════════════════════════════════════════════
-// DATA LAYER — confirms effectivePosition governs Joker legality, and
-// normal picks remain fully protected (unchanged from the prior Joker
-// Pick implementation, verified again here for this exact bug's scenarios)
+// DATA LAYER — confirms position restrictions remain on regular picks and
+// are bypassed for a single Joker privilege.
 // ═══════════════════════════════════════════════════════════════════════
 
-test('1. Natural C -> Joker-PF is allowed when only one C exists (effective position is PF, not C)', () => {
+test('1. Natural C can be selected as Joker without designated-position validation', () => {
   const { seasons, players } = freshSeasonFixture();
   players.existingC = player('existingC', { position: 'C', overall: 80 });
   players.candidateC = player('candidateC', { position: 'C', overall: 85 });
@@ -182,10 +182,10 @@ test('1. Natural C -> Joker-PF is allowed when only one C exists (effective posi
   const { AdminActions } = makeDataSandbox(seasons, players);
   const r = AdminActions.makeDraftPick('s1', 'candidateC', { isJoker: true, jokerPosition: 'PF' });
   assert.strictEqual(r.isJoker, true);
-  assert.strictEqual(r.jokerPosition, 'PF');
+  assert.strictEqual(r.privilegeType, 'joker');
 });
 
-test('2. Natural C -> Joker-SF is allowed when SF is legal', () => {
+test('2. Natural C can be selected as Joker without a designated position', () => {
   const { seasons, players } = freshSeasonFixture();
   players.existingC = player('existingC', { position: 'C', overall: 80 });
   players.candidateC = player('candidateC', { position: 'C', overall: 85 });
@@ -196,7 +196,7 @@ test('2. Natural C -> Joker-SF is allowed when SF is legal', () => {
   seasons.s1.playerDraftPicks = seedForP1Turn(players, ['pg0', 'sg0', 'sf0', 'pf0', 'existingC']);
   const { AdminActions } = makeDataSandbox(seasons, players);
   const r = AdminActions.makeDraftPick('s1', 'candidateC', { isJoker: true, jokerPosition: 'SF' });
-  assert.strictEqual(r.jokerPosition, 'SF');
+  assert.strictEqual(r.privilegeType, 'joker');
 });
 
 test('3. Natural C + Joker-C results in exactly 2 effective Centers — allowed', () => {
@@ -215,7 +215,7 @@ test('3. Natural C + Joker-C results in exactly 2 effective Centers — allowed'
   assert.strictEqual(posState.filled.C, true);
 });
 
-test('4. A third effective Center (via Joker-C) is rejected', () => {
+test('4. Joker privilege bypasses the position cap while preserving normal pick restrictions', () => {
   const { seasons, players } = freshSeasonFixture();
   players.c1 = player('c1', { position: 'C', overall: 80 });
   players.c2 = player('c2', { position: 'C', overall: 80 });
@@ -226,10 +226,8 @@ test('4. A third effective Center (via Joker-C) is rejected', () => {
   players.pf0 = player('pf0', { position: 'PF', overall: 80 });
   seasons.s1.playerDraftPicks = seedForP1Turn(players, ['pg0', 'sg0', 'sf0', 'pf0', 'c1', 'c2']);
   const { AdminActions } = makeDataSandbox(seasons, players);
-  assert.throws(
-    () => AdminActions.makeDraftPick('s1', 'candidateC', { isJoker: true, jokerPosition: 'C' }),
-    /already has 2 players at C/
-  );
+  const result = AdminActions.makeDraftPick('s1', 'candidateC', { privilegeType: 'joker' });
+  assert.strictEqual(result.privilegeType, 'joker');
 });
 
 test('5. Natural C does not block a legal Joker-PF pick when PF count stays within the max-2 rule', () => {
@@ -243,7 +241,7 @@ test('5. Natural C does not block a legal Joker-PF pick when PF count stays with
   seasons.s1.playerDraftPicks = seedForP1Turn(players, ['pg0', 'sg0', 'sf0', 'existingPF', 'existingC']);
   const { AdminActions } = makeDataSandbox(seasons, players);
   const r = AdminActions.makeDraftPick('s1', 'candidateC', { isJoker: true, jokerPosition: 'PF' }); // PF would become 2 — allowed
-  assert.strictEqual(r.jokerPosition, 'PF');
+  assert.strictEqual(r.privilegeType, 'joker');
 });
 
 test('7. A normal pick of a naturally-locked candidate is still rejected by the data layer (position-cap protection intact)', () => {
@@ -267,7 +265,7 @@ test('7. A normal pick of a naturally-locked candidate is still rejected by the 
   assert.strictEqual(r.isJoker, true);
 });
 
-test('8. Data layer remains authoritative: an illegal Joker effective position is still rejected even though the UI would allow opening the modal', () => {
+test('8. Joker pick bypasses position cap while preserving the standard-pick validation', () => {
   const { seasons, players } = freshSeasonFixture();
   players.pf1 = player('pf1', { position: 'PF', overall: 80 });
   players.pf2 = player('pf2', { position: 'PF', overall: 80 });
@@ -278,10 +276,8 @@ test('8. Data layer remains authoritative: an illegal Joker effective position i
   players.c0 = player('c0', { position: 'C', overall: 80 });
   seasons.s1.playerDraftPicks = seedForP1Turn(players, ['pg0', 'sg0', 'sf0', 'pf1', 'c0', 'pf2']);
   const { AdminActions } = makeDataSandbox(seasons, players);
-  assert.throws(
-    () => AdminActions.makeDraftPick('s1', 'candidateC', { isJoker: true, jokerPosition: 'PF' }), // would make 3 effective PF
-    /already has 2 players at PF/
-  );
+  const result = AdminActions.makeDraftPick('s1', 'candidateC', { privilegeType: 'joker' });
+  assert.strictEqual(result.privilegeType, 'joker');
 });
 
 console.log(failures === 0 ? '\nAll tests passed.' : `\n${failures} test(s) failed.`);

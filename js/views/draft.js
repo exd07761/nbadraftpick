@@ -166,9 +166,10 @@ const PublicDraftView = {
     const player = this._getDraftPlayer(pick.playerId);
     if (!player) return '';
     const participant = season.participants[pick.participantId];
+    const privilegeTag = pick.privilegeType === 'ace' ? 'ACE PICK' : pick.isJoker || pick.privilegeType === 'joker' ? 'JOKER PICK' : '';
     return `
       <span class="dft-lastpick-label">Just Picked</span>
-      <span class="dft-lastpick-name">${escapeHtml(player.name)}</span>
+      <span class="dft-lastpick-name">${privilegeTag ? `<strong>${privilegeTag}</strong> ` : ''}${escapeHtml(player.name)}</span>
       <span class="dft-lastpick-meta">${player.position || '—'} · ${player.overall ?? '—'} OVR</span>
       <span class="dft-lastpick-by">by ${escapeHtml(participant?.name || 'Unknown')}</span>`;
   },
@@ -315,7 +316,7 @@ const PublicDraftView = {
           return `
             <div class="dft-history-row">
               <span class="dft-history-pick">#${pick.pick}</span>
-              <span class="dft-history-name">${escapeHtml(player.name)}</span>
+              <span class="dft-history-name">${pick.privilegeType === 'ace' ? '<strong>ACE PICK</strong> ' : pick.isJoker || pick.privilegeType === 'joker' ? '<strong>JOKER PICK</strong> ' : ''}${escapeHtml(player.name)}</span>
               <span class="dft-history-meta">${player.position || '—'} · ${player.overall ?? '—'}</span>
               <span class="dft-history-by">${escapeHtml(participant?.name || 'Unknown')}</span>
             </div>`;
