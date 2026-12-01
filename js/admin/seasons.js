@@ -159,9 +159,26 @@ const AdminSeasonsView = {
           AdminApp.renderView('seasons');
         } else if (action === 'deleteSeason') {
           if (!confirm(`Delete season "${name}"? This cannot be undone.`)) return;
-          AdminActions.deleteSeason(id);
-          showToast(`Season deleted.`, 'success');
-          AdminApp.renderView('seasons');
+          btn.disabled = true;
+          btn.textContent = 'Deleting…';
+          try {
+            await AdminActions.deleteSeason(id);
+            showToast('Season deleted and confirmed in the cloud.', 'success');
+            AdminApp.renderView('seasons');
+          } catch (e) {
+            // saveAndConfirm() refreshes SupabaseSync's cache before it
+            // rejects. If that authoritative refresh shows the season is
+            // already gone (for example, the write committed but its RPC
+            // response was lost), reflect that confirmed state without
+            // claiming the request itself received a successful response.
+            const seasonStillExists = !!LeagueData.getSeason(id);
+            AdminApp.renderView('seasons');
+            if (!seasonStillExists) {
+              showToast('The season is no longer present in the confirmed cloud data.', 'success');
+            } else {
+              showToast(formatSeasonDeletionError(e), 'error');
+            }
+          }
         } else if (action === 'seedPool') {
           // Retained only for a season still in the OLD manual-seed state
           // (see isOldWorkflowScope above) — never rendered for a new
@@ -191,6 +208,30 @@ const AdminSeasonsView = {
     });
   }
 };
+
+function formatSeasonDeletionError(error) {
+  const code = error && typeof error.code === 'string' ? error.code : '';
+  const message = error && typeof error.message === 'string' ? error.message : '';
+
+  if (code === 'PT409' || code === '40001') {
+    return 'The league changed in another session. The latest state was loaded; reload before trying again.';
+  }
+  if (code === '42501') {
+    return 'Commissioner authorization was rejected. The season was not deleted.';
+  }
+  if (code === '23514' && /season.*draft privilege|draft privilege.*season/i.test(message)) {
+    return 'This season has draft privilege history and cannot be deleted.';
+  }
+  if (code === '23514' || code === '22P02' || code === '22023') {
+    return `The database rejected the deletion (SQLSTATE ${code}). The season was not deleted.`;
+  }
+  if (/refresh failed|could not be confirmed|reload before editing/i.test(message)) {
+    return 'The cloud save could not be confirmed. The latest available state was loaded; reload before editing again.';
+  }
+  return code
+    ? `The cloud save failed (SQLSTATE ${code}). The season was not deleted.`
+    : 'The cloud save could not be confirmed. The season was not deleted; reload before editing again.';
+}
 
 function renderSeedResult(seasonName, r) {
   return `
