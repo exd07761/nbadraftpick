@@ -244,6 +244,31 @@ const AdminDraftView = {
       }).join('')}</div></div>`;
   },
 
+  _getDraftRatingPreview(season, participantId, player) {
+    const rosterSummary = LeagueData.getRosterSummary(season.id)
+      .find(summary => summary.participant.id === participantId);
+    const currentRating = rosterSummary?.totalRating ?? 0;
+    const ratingCap = rosterSummary?.ratingCap ?? season.ratingCap ?? 875;
+    const selectedPlayerOvr = player.overall ?? 0;
+    const selectedAlreadyOnRoster = rosterSummary?.rosterEntries?.some(entry => entry.playerId === player.id) || false;
+    const projectedRating = currentRating + (selectedAlreadyOnRoster ? 0 : selectedPlayerOvr);
+    const remainingCap = ratingCap - projectedRating;
+    return { currentRating, selectedPlayerOvr, projectedRating, ratingCap, remainingCap };
+  },
+
+  _renderDraftRatingPreview(season, participantId, player) {
+    const rating = this._getDraftRatingPreview(season, participantId, player);
+    const capMessage = rating.remainingCap < 0
+      ? `<p class="draft-rating-warning" role="alert">Projected roster is ${Math.abs(rating.remainingCap)} OVR over the ${rating.ratingCap} cap.</p>`
+      : `<p class="draft-rating-remaining">${rating.remainingCap} OVR remaining under the ${rating.ratingCap} cap.</p>`;
+    return `<div class="draft-rating-grid">
+      <div><span>Current Roster Rating</span><strong>${rating.currentRating}</strong></div>
+      <div><span>Selected Player OVR</span><strong>${rating.selectedPlayerOvr}</strong></div>
+      <div><span>Projected Roster Rating</span><strong>${rating.projectedRating}</strong></div>
+      <div><span>Remaining Rating Cap</span><strong>${rating.remainingCap}</strong></div>
+    </div>${capMessage}`;
+  },
+
   // ── Sidebar: Draft Roster — chronological pick order, NEVER regrouped
   // by position. getParticipantRoster() already returns picks filtered
   // from the append-only playerDraftPicks log in the order they were
@@ -602,6 +627,10 @@ const AdminDraftView = {
             <div id="draftEffectivePositionWrap" class="draft-effective-position" hidden><label for="draftEffectivePosition">Position for this player</label><select id="draftEffectivePosition"><option value="">Select a position</option>${['PG','SG','SF','PF','C'].map(position => `<option value="${position}">${position}</option>`).join('')}</select><p class="muted">The selected position is saved to the roster. This privilege is consumed after confirmation.</p></div>
             <div id="draftPositionSummary" class="draft-position-summary" hidden></div>`;
         })()}
+        <section id="draftRatingPreview" class="draft-rating-preview" aria-live="polite" hidden>
+          <h3>Roster Rating Preview</h3>
+          <div id="draftRatingPreviewValues"></div>
+        </section>
         <div id="draftRuleReminder" class="info-banner" role="status" aria-live="polite"
           style="display:none;margin-top:0.75rem;"></div>
         <div class="modal-actions">
@@ -625,6 +654,9 @@ const AdminDraftView = {
     const positionWrap = document.getElementById('draftEffectivePositionWrap');
     const positionSelect = document.getElementById('draftEffectivePosition');
     const positionSummary = document.getElementById('draftPositionSummary');
+    const ratingPreview = document.getElementById('draftRatingPreview');
+    const ratingPreviewValues = document.getElementById('draftRatingPreviewValues');
+    const participantId = LeagueData.getDraftState(season.id).currentParticipantId;
     const updateConfirmLabel = () => {
       const selected = privilegeInputs.find(input => input.checked)?.value || 'none';
       const privileged = selected === 'ace' || selected === 'joker';
@@ -633,6 +665,8 @@ const AdminDraftView = {
       positionWrap.hidden = !privileged;
       positionSummary.hidden = !privileged || !position;
       positionSummary.textContent = privileged && position ? `Selected roster position: ${position}` : '';
+      ratingPreview.hidden = !privileged;
+      if (privileged) ratingPreviewValues.innerHTML = this._renderDraftRatingPreview(season, participantId, player);
       ruleReminder.textContent = privileged ? 'The selected position will be assigned to this player. The privilege will be consumed after confirmation.' : '';
       ruleReminder.style.display = privileged ? '' : 'none';
       confirmBtn.disabled = privileged && !position;

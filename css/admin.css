@@ -1154,6 +1154,15 @@ select.input { cursor: pointer; }
 .draft-effective-position select { width: 100%; }
 .draft-position-summary { margin: .5rem 0; padding: .65rem .8rem; border-radius: .5rem; background: var(--surface-2, #f2f4f7); font-weight: 700; }
 .draft-privilege-state { font-weight: 600; }
+.draft-rating-preview { margin: .75rem 0; padding: .85rem; border: 1px solid var(--border); border-radius: .6rem; background: var(--bg); }
+.draft-rating-preview h3 { margin: 0 0 .6rem; font-size: .95rem; }
+.draft-rating-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem; }
+.draft-rating-grid > div { display: grid; gap: .15rem; }
+.draft-rating-grid span { color: var(--text-muted); font-size: .75rem; }
+.draft-rating-grid strong { font-size: 1.05rem; }
+.draft-rating-remaining, .draft-rating-warning { margin: .65rem 0 0; font-weight: 700; }
+.draft-rating-remaining { color: var(--success, #16803c); }
+.draft-rating-warning { color: var(--danger, #c62828); }
 .draft-joker-position-row {
   display: flex; align-items: center; gap: 0.5rem;
   margin-bottom: 1.1rem;
