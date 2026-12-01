@@ -3,9 +3,12 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
-const source = fs.readFileSync(path.join(__dirname, '..', 'js', 'data.js'), 'utf8');
+const source = fs.readFileSync(
+  path.join(__dirname, '..', 'js', 'data.js'),
+  'utf8'
+).replace(/\r\n/g, '\n');
 const start = source.indexOf('function generateRoundRobinRounds(teamIds) {');
-const end = source.indexOf('\n}\n\n// ─── Group Stage', start) + 2;
+const end = source.indexOf('\n}\n', start) + 2;
 if (start < 0 || end < 2) throw new Error('Round Robin generator not found');
 
 const sandbox = { generateId: (() => { let id = 0; return () => 'test-' + (++id); })() };
