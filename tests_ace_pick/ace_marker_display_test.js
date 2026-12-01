@@ -11,17 +11,19 @@ const docData = {
   players: {
     acePlayer: { id: 'acePlayer', name: 'Ace Player', position: 'SF', overall: 90, pool: 'green' },
     jokerPlayer: { id: 'jokerPlayer', name: 'Joker Player', position: 'C', overall: 85, pool: 'green' },
+    privilegeOnlyJokerPlayer: { id: 'privilegeOnlyJokerPlayer', name: 'Privilege-only Joker Player', position: 'PF', overall: 83, pool: 'green' },
     normalPlayer: { id: 'normalPlayer', name: 'Normal Player', position: 'PG', overall: 80, pool: 'green' },
   },
   seasons: {
     s: {
       id: 's', name: 'Marker Test Season',
-      participants: { p1: { id: 'p1', name: 'Team One' }, p2: { id: 'p2', name: 'Team Two' } },
-      playerDraftOrder: ['p1', 'p2'],
+      participants: { p1: { id: 'p1', name: 'Team One' }, p2: { id: 'p2', name: 'Team Two' }, p3: { id: 'p3', name: 'Team Three' } },
+      playerDraftOrder: ['p1', 'p2', 'p3'],
       playerDraftPicks: [
         { round: 1, pick: 1, participantId: 'p1', playerId: 'acePlayer', privilegeType: 'ace' },
         { round: 1, pick: 2, participantId: 'p2', playerId: 'jokerPlayer', isJoker: true },
         { round: 2, pick: 3, participantId: 'p1', playerId: 'normalPlayer' },
+        { round: 2, pick: 4, participantId: 'p3', playerId: 'privilegeOnlyJokerPlayer', privilegeType: 'joker' },
       ],
       draftSkips: [], bonusPicks: {}, transactions: [], pot: 0, currentSeasonDay: 1,
       ratingCap: 875, draftComplete: true, rostersInitialized: false, currentRosters: {},
@@ -73,14 +75,17 @@ const cardNameCell = (html, name) => {
 {
   const p1Roster = LeagueData.getCurrentRoster('s', 'p1');
   const p2Roster = LeagueData.getCurrentRoster('s', 'p2');
+  const p3Roster = LeagueData.getCurrentRoster('s', 'p3');
   const aceRow = AdminDraftView._renderRosterRow(p1Roster[0], 1);
   const jokerRow = AdminDraftView._renderRosterRow(p2Roster[0], 2);
   const standardRow = AdminDraftView._renderRosterRow(p1Roster[1], 3);
+  const privilegeOnlyJokerRow = AdminDraftView._renderRosterRow(p3Roster[0], 4);
   assert.match(aceRow, /class="draft-joker-tag">ACE<\/span>/);
   assert.doesNotMatch(aceRow, /class="draft-joker-tag">JOKER<\/span>/);
   assert.match(jokerRow, /class="draft-joker-tag">JOKER<\/span>/);
   assert.doesNotMatch(jokerRow, /class="draft-joker-tag">ACE<\/span>/);
   assert.doesNotMatch(standardRow, /class="draft-joker-tag">(?:ACE|JOKER)<\/span>/);
+  assert.match(privilegeOnlyJokerRow, /class="draft-joker-tag">JOKER<\/span>/);
   console.log('ok - live draft roster marks Ace and legacy Joker picks; standard picks stay unmarked');
 }
 
@@ -94,12 +99,35 @@ for (const initialized of [false, true]) {
   ]) {
     const one = renderCard(summaryFor('p1'));
     const two = renderCard(summaryFor('p2'));
+    const three = renderCard(summaryFor('p3'));
     assert.match(cardNameCell(one, 'Ace Player'), /class="draft-joker-tag">ACE<\/span>/, `${label} Ace marker`);
     assert.match(cardNameCell(two, 'Joker Player'), /class="draft-joker-tag">JOKER<\/span>/, `${label} legacy Joker marker`);
-    assert.doesNotMatch(cardNameCell(one, 'Normal Player'), /class="draft-joker-tag">(?:ACE|JOKER)<\/span>/, `${label} standard pick marker`);
-    console.log(`ok - ${label} renders Ace, legacy Joker, and unmarked standard picks (${initialized ? 'initialized' : 'pre-initialized'})`);
+    assert.match(cardNameCell(three, 'Privilege-only Joker Player'), /class="draft-joker-tag">JOKER<\/span>/, `${label} privilege-only Joker marker`);
+    assert.match(three, /PINK/, `${label} privilege-only Joker classification`);
+    assert.match(three, /title="Joker-assigned position"/, `${label} privilege-only Joker position indicator`);
+    assert.match(two, /PINK/, `${label} legacy Joker classification`);
+    assert.match(two, /title="Joker-assigned position"/, `${label} legacy Joker position indicator`);
+    assert.doesNotMatch(one, /title="Joker-assigned position"/, `${label} Ace has no Joker position indicator`);
+    assert.doesNotMatch(one, /PINK/, `${label} Ace has no Joker classification`);
+    assert.doesNotMatch(cardNameCell(one, 'Normal Player'), /class="draft-joker-tag">(?:ACE|JOKER)<\/span>/, `${label} standard pick has no privilege marker`);
+    assert.doesNotMatch(cardNameCell(one, 'Normal Player'), /title="Joker-assigned position"/, `${label} standard pick has no Joker position indicator`);
+    assert.doesNotMatch(cardNameCell(three, 'Privilege-only Joker Player'), /ACE<\/span>/, `${label} Joker not misclassified as Ace`);
+    console.log(`ok - ${label} renders Ace, legacy and privilege-only Joker, and unmarked standard picks (${initialized ? 'initialized' : 'pre-initialized'})`);
   }
 }
+
+// An Ace privilege remains Ace even if a stale legacy flag is present.
+for (const [label, renderCard] of [
+  ['Admin Roster', (summary) => AdminRosterView._renderRosterCard(summary, 875, null, 's')],
+  ['Public Roster', (summary) => PublicRosterView._renderRosterCard(summary, 875, null)],
+]) {
+  const aceSummary = summaryFor('p1');
+  aceSummary.rosterEntries.find(entry => entry.playerId === 'acePlayer').isJoker = true;
+  const html = renderCard(aceSummary);
+  assert.match(cardNameCell(html, 'Ace Player'), /class="draft-joker-tag">ACE<\/span>/, `${label} Ace marker takes precedence`);
+  assert.doesNotMatch(html, /PINK|title="Joker-assigned position"/, `${label} Ace does not receive Joker treatment`);
+}
+console.log('ok - Ace classification takes precedence over a stale Joker flag');
 
 // 7: public full draft history distinguishes Ace and Joker picks and leaves a
 // normal pick unlabeled. ACE takes precedence if historical flags coexist.

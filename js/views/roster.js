@@ -182,9 +182,10 @@ const PublicRosterView = {
                     <td colspan="6" class="muted"><em>EMPTY — draft slot vacated</em></td>
                   </tr>`;
               }
+              const isJokerPick = e.privilegeType !== 'ace' && (e.isJoker === true || e.privilegeType === 'joker');
               const privilegeMarker = e.privilegeType === 'ace'
                 ? '<span class="draft-joker-tag">ACE</span> '
-                : e.isJoker || e.privilegeType === 'joker'
+                : isJokerPick
                   ? '<span class="draft-joker-tag">JOKER</span> '
                   : '';
               return `
@@ -192,8 +193,8 @@ const PublicRosterView = {
                   <td>${slotLabel}</td>
                   <td>${p ? `${privilegeMarker}${escapeHtml(p.name)}` : '<span class="muted">(removed)</span>'}</td>
                   <td>${p ? poolLabel(p.pool) : '—'}</td>
-                  <td>${classificationBadge(e.isJoker ? 'PINK' : e.classification)}</td>
-                  <td>${p ? escapeHtml(e.effectivePosition || p.position || '—') : '—'}${e.isJoker ? ' <span title="Joker-assigned position">🃏</span>' : ''}</td>
+                  <td>${classificationBadge(isJokerPick ? 'PINK' : e.classification)}</td>
+                  <td>${p ? escapeHtml(e.effectivePosition || p.position || '—') : '—'}${isJokerPick ? ' <span title="Joker-assigned position">🃏</span>' : ''}</td>
                   <td class="ovr">${p ? p.overall : '—'}</td>
                   <td class="roster-card-source">${e.source === 'signed' ? 'Signed' : escapeHtml(e.source || '—')}</td>
                 </tr>`;

@@ -224,9 +224,10 @@ const AdminRosterView = {
               </tr>`;
           }
           const canJoker = editing && p && jokerEligibleIds.has(p.id);
+          const isJokerPick = e.privilegeType !== 'ace' && (e.isJoker === true || e.privilegeType === 'joker');
           const privilegeMarker = e.privilegeType === 'ace'
             ? '<span class="draft-joker-tag">ACE</span> '
-            : e.isJoker || e.privilegeType === 'joker'
+            : isJokerPick
               ? '<span class="draft-joker-tag">JOKER</span> '
               : '';
           return `
@@ -234,8 +235,8 @@ const AdminRosterView = {
               <td class="roster-pick-num">${slotLabel}</td>
               <td>${p ? `${privilegeMarker}${escapeHtml(p.name)}` : '<span class="muted">(removed)</span>'}</td>
               <td>${p ? poolLabel(p.pool) : '—'}</td>
-              <td>${this._classificationBadge(e.isJoker ? 'PINK' : e.classification)}</td>
-              <td>${p ? escapeHtml(e.effectivePosition || p.position || '—') : '—'}${e.isJoker ? ' <span title="Joker-assigned position">🃏</span>' : ''}</td>
+              <td>${this._classificationBadge(isJokerPick ? 'PINK' : e.classification)}</td>
+              <td>${p ? escapeHtml(e.effectivePosition || p.position || '—') : '—'}${isJokerPick ? ' <span title="Joker-assigned position">🃏</span>' : ''}</td>
               <td class="ovr">${p ? p.overall : '—'}</td>
               <td class="muted" style="font-size:0.75rem">${e.source === 'signed' ? 'Signed' : escapeHtml(e.source)}</td>
               ${editing ? `<td class="roster-manual-actions">
