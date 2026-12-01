@@ -286,7 +286,7 @@ const AdminDraftView = {
       <div class="draft-roster-row">
         <span class="drr-num">${pickNum}</span>
         <span class="draft-pos-chip ${poolClass}">${escapeHtml(pos)}</span>
-        <span class="drr-name" title="${escapeHtml(p.name)}">${r.privilegeType === 'ace' ? '<span class="draft-joker-tag">ACE</span> ' : r.isJoker ? '<span class="draft-joker-tag">JOKER</span> ' : ''}${escapeHtml(p.name)}</span>
+        <span class="drr-name" title="${escapeHtml(p.name)}">${r.privilegeType === 'ace' ? '<span class="draft-joker-tag">ACE</span> ' : r.isJoker || r.privilegeType === 'joker' ? '<span class="draft-joker-tag">JOKER</span> ' : ''}${escapeHtml(p.name)}</span>
         <span class="drr-ovr">${p.overall ?? '—'}</span>
       </div>`;
   },

@@ -642,6 +642,14 @@
 .roster-card-ovr-total { color: var(--nb-primary); }
 .roster-card-cap-value, .roster-card-remaining { color: var(--nb-text-muted); }
 .roster-card-source { color: var(--nb-text-dim); }
+.draft-joker-tag {
+  display: inline-block;
+  font-size: 0.6rem;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  color: #c2185b;
+  margin-right: 0.15rem;
+}
 .cap-over-text { color: var(--nb-negative); }
 
 .cap-bar-track { background: var(--nb-surface); border: 1px solid var(--nb-surface-border); }
