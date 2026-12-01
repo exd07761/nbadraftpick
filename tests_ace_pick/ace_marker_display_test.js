@@ -20,10 +20,10 @@ const docData = {
       participants: { p1: { id: 'p1', name: 'Team One' }, p2: { id: 'p2', name: 'Team Two' }, p3: { id: 'p3', name: 'Team Three' } },
       playerDraftOrder: ['p1', 'p2', 'p3'],
       playerDraftPicks: [
-        { round: 1, pick: 1, participantId: 'p1', playerId: 'acePlayer', privilegeType: 'ace' },
+        { round: 1, pick: 1, participantId: 'p1', playerId: 'acePlayer', privilegeType: 'ace', effectivePosition: 'C' },
         { round: 1, pick: 2, participantId: 'p2', playerId: 'jokerPlayer', isJoker: true },
         { round: 2, pick: 3, participantId: 'p1', playerId: 'normalPlayer' },
-        { round: 2, pick: 4, participantId: 'p3', playerId: 'privilegeOnlyJokerPlayer', privilegeType: 'joker' },
+        { round: 2, pick: 4, participantId: 'p3', playerId: 'privilegeOnlyJokerPlayer', privilegeType: 'joker', effectivePosition: 'SF' },
       ],
       draftSkips: [], bonusPicks: {}, transactions: [], pot: 0, currentSeasonDay: 1,
       ratingCap: 875, draftComplete: true, rostersInitialized: false, currentRosters: {},
@@ -81,6 +81,7 @@ const cardNameCell = (html, name) => {
   const standardRow = AdminDraftView._renderRosterRow(p1Roster[1], 3);
   const privilegeOnlyJokerRow = AdminDraftView._renderRosterRow(p3Roster[0], 4);
   assert.match(aceRow, /class="draft-joker-tag">ACE<\/span>/);
+  assert.match(aceRow, /draft-pos-chip[^>]*>C<\/span>/, 'live draft roster shows Ace effective position');
   assert.doesNotMatch(aceRow, /class="draft-joker-tag">JOKER<\/span>/);
   assert.match(jokerRow, /class="draft-joker-tag">JOKER<\/span>/);
   assert.doesNotMatch(jokerRow, /class="draft-joker-tag">ACE<\/span>/);
@@ -105,6 +106,7 @@ for (const initialized of [false, true]) {
     assert.match(cardNameCell(three, 'Privilege-only Joker Player'), /class="draft-joker-tag">JOKER<\/span>/, `${label} privilege-only Joker marker`);
     assert.match(three, /PINK/, `${label} privilege-only Joker classification`);
     assert.match(three, /title="Joker-assigned position"/, `${label} privilege-only Joker position indicator`);
+    assert.match(three, /<td>SF <span title="Joker-assigned position">/, `${label} shows selected Joker effective position`);
     assert.match(two, /PINK/, `${label} legacy Joker classification`);
     assert.match(two, /title="Joker-assigned position"/, `${label} legacy Joker position indicator`);
     assert.doesNotMatch(one, /title="Joker-assigned position"/, `${label} Ace has no Joker position indicator`);
@@ -137,6 +139,7 @@ console.log('ok - Ace classification takes precedence over a stale Joker flag');
   const history = PublicDraftView._renderHistoryPanel(currentSeason, state);
   assert.match(history, /<strong>ACE PICK<\/strong> Ace Player/);
   assert.match(history, /<strong>JOKER PICK<\/strong> Joker Player/);
+  assert.match(history, /C · 90/, 'history shows the selected effective position');
   assert.match(history, /Normal Player/);
   assert.doesNotMatch(history, /<strong>(?:ACE PICK|JOKER PICK)<\/strong> Normal Player/);
   console.log('ok - draft history distinguishes ACE PICK and JOKER PICK without tagging standard picks');
@@ -146,6 +149,20 @@ console.log('ok - Ace classification takes precedence over a stale Joker flag');
 assert.match(read('js/admin/draft.js'), /value="ace"/);
 assert.match(read('js/admin/draft.js'), /value="joker"/);
 console.log('ok - Ace and Joker options remain available in the draft confirmation modal');
+{
+  const currentSeason = season();
+  currentSeason.draftPrivileges = {
+    p1: { type: 'ace', status: 'available', source: 'upgraded', history: [{ type: 'upgraded', from: 'joker', to: 'ace' }] },
+    p2: { type: 'joker', status: 'consumed', source: 'direct', history: [{ type: 'used', privilege: 'joker' }] },
+    p3: { type: 'ace', status: 'consumed', source: 'upgraded', history: [{ type: 'used', privilege: 'joker' }, { type: 'upgraded', from: 'joker', to: 'ace', status: 'consumed' }] },
+  };
+  const board = AdminDraftView._renderPrivilegeBoard(currentSeason, { draftComplete: false });
+  assert.match(board, /Ace · Available · Upgraded from Joker/);
+  assert.match(board, /Joker · Used/);
+  assert.match(board, /Ace · Used · Upgraded from Joker · Used as Joker before upgrade/);
+  assert.match(board, /Upgrade Joker to Ace/);
+  console.log('ok - admin privilege board shows type, usage status, upgrade action, and history context');
+}
 assert.match(read('css/admin.css'), /\.draft-joker-tag\s*\{[^}]*color:\s*#c2185b/s);
 assert.match(read('css/public-theme.css'), /\.draft-joker-tag\s*\{[^}]*color:\s*#c2185b/s);
 console.log('ok - public roster marker reuses the existing Joker tag visual treatment');

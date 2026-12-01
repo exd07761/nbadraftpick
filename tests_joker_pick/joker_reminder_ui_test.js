@@ -40,17 +40,26 @@ for (const privilegeType of ['ace', 'joker']) {
   assert.ok(standard, 'standard-pick option remains available');
   assert.ok(choice, `${privilegeType} option remains available`);
   assert.equal(standard.checked, true);
+  const positionWrap = dom.window.document.getElementById('draftEffectivePositionWrap');
+  assert.equal(positionWrap.hidden, true, 'standard pick hides position selection');
   choice.checked = true;
   choice.dispatchEvent(new dom.window.Event('change'));
+  assert.equal(positionWrap.hidden, false, `${privilegeType} pick shows position selection`);
+  const positionSelect = dom.window.document.getElementById('draftEffectivePosition');
+  positionSelect.value = 'SF';
+  positionSelect.dispatchEvent(new dom.window.Event('change'));
 
   const confirm = dom.window.document.getElementById('modalConfirmBtn');
   const reminder = dom.window.document.getElementById('draftRuleReminder');
-  assert.equal(confirm.textContent, `Draft with ${privilegeType === 'ace' ? 'Ace' : 'Joker'} Pick`);
+  assert.equal(confirm.textContent, `${privilegeType === 'ace' ? 'Ace' : 'Joker'} Pick`);
+  assert.equal(confirm.disabled, false);
+  assert.match(dom.window.document.getElementById('draftPositionSummary').textContent, /SF/);
   assert.notEqual(reminder.style.display, 'none');
-  assert.match(reminder.textContent, /consumed by this pick/);
+  assert.match(reminder.textContent, /consumed after confirmation/);
   confirm.click();
   assert.match(toastMessage, new RegExp(`${privilegeType === 'ace' ? 'Ace' : 'Joker'} Pick`));
 }
 
 assert.deepEqual(submitted.map(entry => entry.options?.privilegeType), ['ace', 'joker']);
+assert.deepEqual(submitted.map(entry => entry.options?.effectivePosition), ['SF', 'SF']);
 console.log('Ace/Joker selection controls remain available, update the confirmation label, and submit the selected privilege.');
