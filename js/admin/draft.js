@@ -2,7 +2,7 @@
  * admin/draft.js — Phase 2 draft engine + Phase 4B draft experience,
  * redesigned Phase 10.3 into a 2K-style draft console.
  *
- * DATA LAYER — UNCHANGED, reused as-is:
+ * DATA LAYER — existing draft engine with season privilege handling:
  *   - LeagueData.getDraftState(seasonId)            — round/pick/current participant, derived every render
  *   - LeagueData.getDraftPoolStatus(seasonId, pid)   — every player + status: available/drafted/variant-locked/position-locked/no-position
  *   - LeagueData.getParticipantRoster(seasonId, pid) — that participant's picks, filtered from the
@@ -12,8 +12,8 @@
  *                                                       this array as-is and never re-sorts it by position.
  *   - LeagueData.getPositionState(seasonId, pid)     — { filled, missing, allFilled } for the Position
  *                                                       Needs panel; this file never recomputes that logic.
- *   - AdminActions.makeDraftPick / undoLastDraftPick / markDraftComplete — unchanged; this file only adds
- *     a confirmation step and a search dropdown in front of the same makeDraftPick call.
+ *   - AdminActions.makeDraftPick enforces one Joker/Ace privilege per participant;
+ *     position restrictions are skipped only for those privileged picks.
  *
  * VISUAL LAYER — Phase 10.3: the five position columns now render through
  * the shared positionPoolGrid()/_positionPoolRow() component
@@ -121,6 +121,7 @@ const AdminDraftView = {
         <div class="draft-body">
           <aside class="draft-sidebar">
             ${this._renderOnClockCard(season, state)}
+            ${this._renderPrivilegeBoard(season, state)}
             ${this._renderDraftRosterCard(season, state)}
             ${this._renderPositionNeedsCard(season, state)}
           </aside>
@@ -134,6 +135,22 @@ const AdminDraftView = {
       </div>`;
 
     this._bindEvents(container, season, state);
+    container.querySelectorAll('[data-draft-privilege-action]').forEach(button => button.addEventListener('click', () => {
+      AuthBoundary.requireAuth();
+      const participantId = button.dataset.participantId;
+      const participantName = season.participants[participantId]?.name || 'This participant';
+      try {
+        if (button.dataset.draftPrivilegeAction === 'assign-joker') {
+          AdminActions.assignDraftJoker(season.id, participantId, AuthBoundary.getCurrentUser()?.username || null);
+          showToast(`${participantName}'s Joker privilege assigned.`, 'success');
+        } else {
+          if (!confirm(`Upgrade ${participantName}'s Joker privilege to Ace? The original pick and used status are preserved. No pick or privilege use is added.`)) return;
+          AdminActions.upgradeDraftJokerToAce(season.id, participantId, AuthBoundary.getCurrentUser()?.username || null);
+          showToast(`${participantName}'s Joker privilege upgraded to Ace.`, 'success');
+        }
+        AdminApp.renderView('draft');
+      } catch (e) { showToast(e.message, 'error'); }
+    }));
   },
 
   _applyFilter(poolStatusList) {
@@ -163,6 +180,10 @@ const AdminDraftView = {
     }
 
     const abbr = season.nbaTeamAssignments[state.currentParticipantId];
+    const privilege = season.draftPrivileges?.[state.currentParticipantId];
+    const privilegeLabel = privilege
+      ? `${privilege.type === 'ace' ? 'Ace' : 'Joker'} — ${privilege.status === 'consumed' ? 'Used' : 'Available'}${privilege.source === 'upgraded' ? ' · Upgraded' : ''}`
+      : 'No privilege assigned';
 
     return `
       <div class="draft-card draft-otc-card">
@@ -178,6 +199,7 @@ const AdminDraftView = {
         <div class="info-banner" style="margin-top:0.5rem;padding:0.5rem 0.75rem;font-size:0.85rem;">
           ⭐ ${state.picksNeededThisTurn} pick opportunities available this turn (earlier Skips banked some) — opportunity ${state.picksTakenThisTurn + 1} of ${state.picksNeededThisTurn}. Pick or Skip freely; a Skip here just banks another opportunity for next time.
         </div>` : ''}
+        <div class="draft-status-chip" style="margin-top:.6rem"><span class="status-label">Draft privilege</span><span class="status-value">${escapeHtml(privilegeLabel)}</span></div>
         <div class="otc-stats-grid">
           <div class="draft-status-chip">
             <span class="status-label">Round</span>
@@ -197,6 +219,24 @@ const AdminDraftView = {
           </div>
         </div>
       </div>`;
+  },
+
+  _renderPrivilegeBoard(season, state) {
+    const participants = (season.playerDraftOrder || []).map(id => season.participants[id]).filter(Boolean);
+    if (!participants.length) return '';
+    return `<div class="draft-card"><div class="draft-card-label">Draft Privileges</div>
+      <div class="draft-roster-list">${participants.map(p => {
+        const privilege = season.draftPrivileges?.[p.id];
+        const legacyUsed = (season.playerDraftPicks || []).some(pick => pick.participantId === p.id && (pick.isJoker || pick.privilegeType));
+        const stateLabel = privilege
+          ? `${privilege.type === 'ace' ? 'Ace' : 'Joker'} · ${privilege.status === 'consumed' ? 'Used' : 'Available'}${privilege.source === 'upgraded' ? ' · Upgraded' : ''}`
+          : legacyUsed ? 'Joker · Used (legacy)' : 'None';
+        return `<div class="draft-roster-row"><span class="drr-name">${escapeHtml(p.name)}</span><span class="muted">${escapeHtml(stateLabel)}</span>
+          ${!state.draftComplete && !privilege && !legacyUsed ? `<button class="btn btn-sm btn-ghost" data-draft-privilege-action="assign-joker" data-participant-id="${p.id}">Assign Joker</button>` : ''}
+          ${!state.draftComplete && (!privilege ? legacyUsed : privilege.type === 'joker') ? `<button class="btn btn-sm btn-primary" data-draft-privilege-action="upgrade-ace" data-participant-id="${p.id}">Upgrade to Ace</button>` : ''}
+          ${privilege?.history?.length ? `<details><summary>History</summary><ul class="muted">${privilege.history.map(h => `<li>${escapeHtml(h.type)} · ${escapeHtml(h.timestamp || 'Legacy record')}</li>`).join('')}</ul></details>` : ''}
+        </div>`;
+      }).join('')}</div></div>`;
   },
 
   // ── Sidebar: Draft Roster — chronological pick order, NEVER regrouped
@@ -240,15 +280,13 @@ const AdminDraftView = {
     // via classificationBadge) instead of the natural position chip —
     // same "effective position" idea the rest of the app already uses
     // for a Joker anywhere else (roster/trade views).
-    const pos = r.isJoker
-      ? r.jokerPosition
-      : (CORE_POSITIONS.includes(p.position) ? p.position : '—');
+    const pos = CORE_POSITIONS.includes(p.position) ? p.position : '—';
     const poolClass = r.isJoker ? 'draft-pos-chip-joker' : (p.pool === 'blue' ? 'draft-pos-chip-blue' : 'draft-pos-chip-green');
     return `
       <div class="draft-roster-row">
         <span class="drr-num">${pickNum}</span>
         <span class="draft-pos-chip ${poolClass}">${escapeHtml(pos)}</span>
-        <span class="drr-name" title="${escapeHtml(p.name)}">${r.isJoker ? '<span class="draft-joker-tag">JOKER</span> ' : ''}${escapeHtml(p.name)}</span>
+        <span class="drr-name" title="${escapeHtml(p.name)}">${r.privilegeType === 'ace' ? '<span class="draft-joker-tag">ACE</span> ' : r.isJoker || r.privilegeType === 'joker' ? '<span class="draft-joker-tag">JOKER</span> ' : ''}${escapeHtml(p.name)}</span>
         <span class="drr-ovr">${p.overall ?? '—'}</span>
       </div>`;
   },
@@ -548,17 +586,15 @@ const AdminDraftView = {
           <span class="pool-badge pool-badge-${player.pool || 'green'}" style="margin-left:0.5rem;">${player.pool === 'white' ? 'White Pool' : player.pool === 'blue' ? 'Blue Pool' : 'Green Pool'}</span>
         </div>
         <p class="modal-prompt">Draft ${escapeHtml(player.name)}?</p>
-        <label class="draft-joker-toggle">
-          <input type="checkbox" id="draftJokerCheckbox">
-          Draft as Joker
-        </label>
-        <div id="draftJokerPositionRow" class="draft-joker-position-row" style="display:none;">
-          <label for="draftJokerPositionSelect">Designated Position</label>
-          <select id="draftJokerPositionSelect">
-            <option value="" disabled selected>Choose position…</option>
-            ${CORE_POSITIONS.map(pos => `<option value="${pos}">${pos}</option>`).join('')}
-          </select>
-        </div>
+        ${(() => {
+          const pid = LeagueData.getDraftState(season.id).currentParticipantId;
+          const privilege = season.draftPrivileges?.[pid];
+          const canUse = privilege?.status !== 'consumed';
+          return `<label class="draft-joker-toggle"><input type="radio" name="draftPrivilege" value="none" checked> Standard pick</label>
+            ${canUse && (!privilege || privilege.type === 'joker') ? `<label class="draft-joker-toggle"><input type="radio" name="draftPrivilege" value="joker" ${privilege?.type === 'joker' ? 'checked' : ''}> Use Joker Pick</label>` : ''}
+            ${canUse && (!privilege || privilege.type === 'ace') ? `<label class="draft-joker-toggle"><input type="radio" name="draftPrivilege" value="ace" ${privilege?.type === 'ace' ? 'checked' : ''}> Use Ace Pick${privilege?.source === 'upgraded' ? ' (upgraded)' : ''}</label>` : ''}
+            ${!canUse ? `<p class="muted">${privilege.type === 'ace' ? 'Ace' : 'Joker'} privilege already used.</p>` : ''}`;
+        })()}
         <div id="draftRuleReminder" class="info-banner" role="status" aria-live="polite"
           style="display:none;margin-top:0.75rem;"></div>
         <div class="modal-actions">
@@ -574,57 +610,26 @@ const AdminDraftView = {
     const onKeydown = e => { if (e.key === 'Escape') { close(); document.removeEventListener('keydown', onKeydown); } };
     document.addEventListener('keydown', onKeydown);
 
-    // Joker toggle: reveals the required designated-position selector and
-    // relabels the confirm button — purely a UI convenience. The actual
-    // ONE-Joker rule and jokerPosition validation are enforced in
-    // AdminActions.makeDraftPick regardless of what happens here (Rule 6).
-    const jokerCheckbox = document.getElementById('draftJokerCheckbox');
-    const jokerPositionRow = document.getElementById('draftJokerPositionRow');
-    const jokerPositionSelect = document.getElementById('draftJokerPositionSelect');
+    // Privilege selection is separate from the player slot and carries no
+    // position requirement; the data layer consumes it with this pick.
+    const privilegeInputs = [...overlay.querySelectorAll('input[name="draftPrivilege"]')];
     const confirmBtn = document.getElementById('modalConfirmBtn');
     const ruleReminder = document.getElementById('draftRuleReminder');
     const updateConfirmLabel = () => {
-      if (jokerCheckbox.checked) {
-        const pos = jokerPositionSelect.value;
-        confirmBtn.textContent = pos ? `Draft as Joker — ${pos}` : 'Draft as Joker';
-      } else {
-        confirmBtn.textContent = 'Draft Player';
-      }
-      const draftState = LeagueData.getDraftState(season.id);
-      const ownPicks = (season.playerDraftPicks || []).filter(
-        pick => pick.participantId === draftState.currentParticipantId
-      );
-      const jokerCount = ownPicks.filter(pick => !!pick.isJoker).length;
-      const reminders = [];
-      if (jokerCheckbox.checked && jokerCount === 1) {
-        const firstFourAreGreen = ownPicks.length >= 4 && ownPicks
-          .slice(0, 4)
-          .every(pick => LeagueData.getPlayer(pick.playerId, season.id)?.pool === 'green');
-        reminders.push(firstFourAreGreen
-          ? '⚠ This will be the participant’s 2nd Joker Pick. Their first four picks are all Green Pool players, so the second Joker is eligible.'
-          : '⚠ This will be the participant’s 2nd Joker Pick. A second Joker is allowed only when the participant’s first four picks are all Green Pool players.');
-      }
-      ruleReminder.textContent = reminders.join(' ');
-      ruleReminder.style.display = reminders.length ? '' : 'none';
+      const selected = privilegeInputs.find(input => input.checked)?.value || 'none';
+      confirmBtn.textContent = selected === 'ace' ? 'Draft with Ace Pick' : selected === 'joker' ? 'Draft with Joker Pick' : 'Draft Player';
+      ruleReminder.textContent = selected === 'ace' || selected === 'joker' ? 'This privilege is consumed by this pick. Position compliance is monitored by the commissioner.' : '';
+      ruleReminder.style.display = ruleReminder.textContent ? '' : 'none';
     };
-    jokerCheckbox.addEventListener('change', () => {
-      jokerPositionRow.style.display = jokerCheckbox.checked ? '' : 'none';
-      updateConfirmLabel();
-    });
-    jokerPositionSelect.addEventListener('change', updateConfirmLabel);
+    privilegeInputs.forEach(input => input.addEventListener('change', updateConfirmLabel));
     updateConfirmLabel();
 
     document.getElementById('modalConfirmBtn').onclick = () => {
       AuthBoundary.requireAuth();
-      const isJoker = jokerCheckbox.checked;
-      const jokerPosition = isJoker ? jokerPositionSelect.value : undefined;
-      if (isJoker && !jokerPosition) {
-        showToast('Choose a designated position for the Joker Pick.', 'error');
-        return;
-      }
+      const privilegeType = privilegeInputs.find(input => input.checked)?.value;
       try {
-        AdminActions.makeDraftPick(season.id, player.id, isJoker ? { isJoker: true, jokerPosition } : undefined);
-        showToast(isJoker ? `${player.name} drafted as Joker (${jokerPosition}).` : `${player.name} drafted.`, 'success');
+        AdminActions.makeDraftPick(season.id, player.id, privilegeType && privilegeType !== 'none' ? { privilegeType, actor: AuthBoundary.getCurrentUser()?.username || null } : undefined);
+        showToast(`${player.name} drafted${privilegeType && privilegeType !== 'none' ? ` with ${privilegeType === 'ace' ? 'Ace' : 'Joker'} Pick` : ''}.`, 'success');
         this._filter = ''; // clear search so the next view starts fresh
         close();
         AdminApp.renderView('draft');

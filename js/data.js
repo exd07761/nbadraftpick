@@ -94,6 +94,9 @@ function createSeason(id, name) {
     // One entry per pick. Round/pick are stored explicitly for display.
     // Snake direction derived from round number (odd = ascending, even = descending).
     playerDraftPicks: [],   // [{ round, pick, participantId, playerId }]
+    // Draft-only, season-scoped privilege state. Kept separate from pick
+    // history so upgrades never create or rewrite a player selection.
+    draftPrivileges: {}, // { [participantId]: { type, status, source, history: [] } }
 
     draftComplete: false,
 
@@ -2572,6 +2575,7 @@ const LeagueData = {
           effectivePosition: player ? getEffectivePosition(p, player) : null,
           draftSlot: i + 1,
           isJoker: !!p.isJoker,
+          privilegeType: p.privilegeType || (p.isJoker ? 'joker' : null),
           jokerPosition: p.jokerPosition,
           // Every pre-init entry is an actual original pick (never manually
           // replaced), so classification is the pick-number classification
@@ -3738,6 +3742,46 @@ const LeagueData = {
 // backend session in production. Do NOT call AdminActions from public JS.
 
 const AdminActions = {
+  /** Commissioner assigns the season Joker entitlement before it is used. */
+  assignDraftJoker(seasonId, participantId, actor = null) {
+    const data = loadData();
+    const season = data.seasons[seasonId];
+    if (!season || !season.participants?.[participantId]) throw new Error("Participant not found.");
+    if (season.draftComplete) throw new Error("The draft is complete.");
+    if (!season.playerDraftOrder.includes(participantId)) throw new Error("Participant is not in the draft order.");
+    if (!season.draftPrivileges) season.draftPrivileges = {};
+    if (season.draftPrivileges[participantId]) throw new Error("This participant already has a draft privilege.");
+    const legacyUsed = (season.playerDraftPicks || []).some(p => p.participantId === participantId && p.isJoker);
+    if (legacyUsed) throw new Error("This participant has already used a Joker Pick.");
+    const event = { type: "assigned", privilege: "joker", source: "direct", status: "available", timestamp: new Date().toISOString(), ...(actor ? { actor } : {}) };
+    season.draftPrivileges[participantId] = { type: "joker", status: "available", source: "direct", history: [event] };
+    saveData(data);
+  },
+
+  /** Convert Joker to Ace; used status is deliberately preserved. */
+  upgradeDraftJokerToAce(seasonId, participantId, actor = null) {
+    const data = loadData();
+    const season = data.seasons[seasonId];
+    if (!season || !season.participants?.[participantId]) throw new Error("Participant not found.");
+    if (season.draftComplete) throw new Error("The draft is complete.");
+    if (!season.draftPrivileges) season.draftPrivileges = {};
+    let record = season.draftPrivileges[participantId];
+    if (!record) {
+      const jokerPicks = (season.playerDraftPicks || []).filter(p => p.participantId === participantId && p.isJoker);
+      if (!jokerPicks.length) throw new Error("This participant has no Joker privilege to upgrade.");
+      record = season.draftPrivileges[participantId] = {
+        type: "joker", status: "consumed", source: "legacy",
+        history: [{ type: "legacy_used", privilege: "joker", status: "consumed", timestamp: jokerPicks[0].timestamp || null }],
+      };
+    }
+    if (record.type !== "joker") throw new Error(record.type === "ace" ? "Ace cannot be downgraded or upgraded again." : "Only Joker can be upgraded.");
+    record.type = "ace";
+    record.source = "upgraded";
+    record.history ||= [];
+    record.history.push({ type: "upgraded", from: "joker", to: "ace", status: record.status, timestamp: new Date().toISOString(), ...(actor ? { actor } : {}) });
+    saveData(data);
+  },
+
   // Seasons
   /**
    * @param financialSettings — optional { entryFee, freeTrades, freeSwaps }
@@ -4204,19 +4248,14 @@ const AdminActions = {
    * Uses the same snake formula as the Draft Orders preview: odd rounds
    * go in playerDraftOrder's stored order, even rounds reverse it.
    *
-   * Joker Pick (optional 3rd argument): pass { isJoker: true, jokerPosition }
-   * to draft this player as the participant's ONE Joker, with jokerPosition
-   * (PG/SG/SF/PF/C) as their EFFECTIVE draft-time position instead of their
-   * natural player.position — see getEffectivePosition, used consistently
-   * below for the mandatory-first-five rule and the max-2-per-position cap.
-   * Everything else (variant lock, roster cap, rating cap using the
-   * player's real OVR, the phased Blue Pool rule below) runs exactly as for
-   * a normal pick — a Joker Pick is still a normal draft pick, just tagged,
-   * and a Blue Joker counts toward the Blue rule exactly like a Blue normal
-   * pick. A Joker Pick carries NO fee of its own (the existing ₱300
-   * post-draft Joker Swap fee is a separate, unrelated mechanism —
-   * untouched here). Existing callers that omit the 3rd argument are
-   * unaffected.
+   * Pass { privilegeType: 'joker' | 'ace' } to consume the participant's
+   * one season privilege with this pick. Privileged picks bypass only the
+   * two automatic position checks below. Turn order, availability, variant,
+   * roster size, rating, and pool rules still apply. Privilege state/history
+   * is stored separately from this player-pick record. Legacy callers may
+   * still pass { isJoker: true }; jokerPosition is no longer required or
+   * used for draft eligibility. Post-draft Joker designation and Joker Swap
+   * remain independent roster features.
    */
   makeDraftPick(seasonId, playerId, options = {}) {
     const data = loadData(seasonId);
@@ -4275,29 +4314,28 @@ const AdminActions = {
     const round = schedule.currentRound;
     const pick = season.playerDraftPicks.length + 1;
 
-    // ── Joker Pick: chronological two-Joker eligibility ────────────────
-    const isJoker = !!options.isJoker;
-    const jokerPosition = isJoker ? options.jokerPosition : undefined;
-    if (isJoker && !CORE_POSITIONS.includes(jokerPosition)) {
-      throw new Error(`A Joker Pick requires a valid designated position (${CORE_POSITIONS.join("/")}).`);
+    // Privileges are a single season entitlement. Legacy Joker pick
+    // records count as consumed without rewriting historical picks.
+    const privilegeType = options.privilegeType || (options.isJoker ? "joker" : null);
+    if (privilegeType && !["joker", "ace"].includes(privilegeType)) throw new Error("Unknown draft privilege.");
+    const isJoker = privilegeType === "joker";
+    const privilegeMap = season.draftPrivileges ||= {};
+    let privilege = privilegeMap[participantId];
+    const priorPrivilegePicks = season.playerDraftPicks.filter(p => p.participantId === participantId && (p.isJoker || p.privilegeType));
+    if (!privilege && priorPrivilegePicks.length) {
+      const legacyAce = priorPrivilegePicks.some(p => p.privilegeType === "ace");
+      privilege = privilegeMap[participantId] = {
+        type: legacyAce ? "ace" : "joker", status: "consumed", source: "legacy",
+        history: [{ type: "legacy_used", privilege: legacyAce ? "ace" : "joker", status: "consumed", timestamp: null }],
+      };
     }
-    if (isJoker) {
-      const participantPicks = season.playerDraftPicks.filter((p) => p.participantId === participantId);
-      const existingJokers = participantPicks.filter((p) => p.isJoker).length;
-      if (existingJokers >= 2) throw new Error("This participant may have at most two Joker Picks.");
-      if (existingJokers === 1) {
-        const firstFourAreGreen = participantPicks.length >= 4 && participantPicks.slice(0, 4)
-          .every((p) => data.players[p.playerId]?.pool === "green");
-        if (!firstFourAreGreen) {
-          throw new Error("A second Joker Pick is allowed only when the participant's first four picks are all Green Pool players.");
-        }
-      }
+    if (privilegeType) {
+      if (privilege?.status === "consumed") throw new Error("This participant has already used their draft privilege.");
+      if (privilege && privilege.type !== privilegeType) throw new Error("A participant may use only one Joker or Ace privilege per season.");
+      if (!privilege) privilege = { type: privilegeType, status: "available", source: "direct", history: [] };
     }
-    // The EFFECTIVE draft-time position for every rule below: the
-    // designated jokerPosition for a Joker Pick, otherwise this player's
-    // natural position — same rule getEffectivePosition already applies
-    // to currentRosters entries, reused here for a not-yet-drafted pick.
-    const effectivePosition = getEffectivePosition({ isJoker, jokerPosition }, player);
+    const usesPrivilege = !!privilegeType;
+    const effectivePosition = usesPrivilege ? null : getEffectivePosition({}, player);
 
     // ── Phase 4B: mandatory first-five-positions rule ───────────────────
     // Enforced here at the data layer (not just in the UI) so the rule
@@ -4310,7 +4348,7 @@ const AdminActions = {
     // Joker Pick always has a recognized effective position, since
     // jokerPosition was just validated above).
     const posState = computePositionState(season, data.players, participantId);
-    if (!posState.allFilled) {
+    if (!usesPrivilege && !posState.allFilled) {
       if (!CORE_POSITIONS.includes(effectivePosition)) {
         throw new Error(
           `"${player.name}" has no recognized position (PG/SG/SF/PF/C). ` +
@@ -4340,7 +4378,7 @@ const AdminActions = {
     // pick being counted) so a Joker Pick counts toward its designated
     // position's cap, not its natural position's (Rule 4) — consistent
     // with the mandatory-five rule just above.
-    if (CORE_POSITIONS.includes(effectivePosition)) {
+    if (!usesPrivilege && CORE_POSITIONS.includes(effectivePosition)) {
       const positionCountSoFar = season.playerDraftPicks.filter((p) => {
         if (p.participantId !== participantId) return false;
         const priorPlayer = data.players[p.playerId];
@@ -4421,12 +4459,20 @@ const AdminActions = {
     }
 
 
+    if (usesPrivilege && !privilegeMap[participantId]) privilegeMap[participantId] = privilege;
     season.playerDraftPicks.push({
       round, pick, participantId, playerId,
-      // Rule 10 / Rule 13: only a Joker Pick gets these extra keys — a
-      // normal pick's stored shape is byte-for-byte what it always was.
-      ...(isJoker && { isJoker: true, jokerPosition }),
+      // Privilege metadata is recorded on the pick for readable history;
+      // the season entitlement and its audit trail live in draftPrivileges.
+      ...(isJoker && { isJoker: true }),
+      ...(privilegeType && { privilegeType }),
     });
+
+    if (usesPrivilege) {
+      privilege.status = "consumed";
+      privilege.history ||= [];
+      privilege.history.push({ type: "used", privilege: privilegeType, status: "consumed", pick, playerId, timestamp: new Date().toISOString(), ...(options.actor ? { actor: options.actor } : {}) });
+    }
 
     // Keep the mutable roster projection synchronized after initialization.
     // Only add the new draft pick; do not rebuild the entire roster.
@@ -4445,7 +4491,8 @@ const AdminActions = {
         playerId,
         source: "draft",
         draftSlot: nextDraftSlot,
-        ...(isJoker && { isJoker: true, jokerPosition }),
+        ...(isJoker && { isJoker: true }),
+        ...(privilegeType && { privilegeType }),
       });
     }
     // Refresh the bonusPicks mirror (see season.bonusPicks doc comment) now
@@ -4475,7 +4522,7 @@ const AdminActions = {
       participantId,
       playerId,
       isJoker,
-      jokerPosition,
+      privilegeType,
     };
   },
 
@@ -4497,6 +4544,40 @@ const AdminActions = {
       throw new Error("No picks to undo.");
     const undonePick =
       season.playerDraftPicks[season.playerDraftPicks.length - 1];
+
+    const undonePrivilegeType = undonePick.privilegeType || (undonePick.isJoker ? "joker" : null);
+    if (undonePrivilegeType) {
+      season.draftPrivileges ||= {};
+      let privilege = season.draftPrivileges[undonePick.participantId];
+      if (!privilege) {
+        // Legacy Joker picks have no separate privilege record. Preserve
+        // their historical use, then record its undo as a new event.
+        privilege = season.draftPrivileges[undonePick.participantId] = {
+          type: undonePrivilegeType,
+          status: "consumed",
+          source: "legacy",
+          history: [{
+            type: "legacy_used", privilege: undonePrivilegeType,
+            status: "consumed", pick: undonePick.pick, playerId: undonePick.playerId,
+            timestamp: undonePick.timestamp || null,
+          }],
+        };
+      }
+      if (privilege.status !== "consumed") {
+        throw new Error("The last privileged pick does not match a consumed privilege record.");
+      }
+      privilege.history ||= [];
+      privilege.history.push({
+        type: "undone",
+        privilege: undonePrivilegeType,
+        pick: undonePick.pick,
+        playerId: undonePick.playerId,
+        timestamp: new Date().toISOString(),
+      });
+      // Keep the current privilege classification (including Ace after an
+      // upgrade) while making the entitlement available again.
+      privilege.status = "available";
+    }
 
     const undoneDraftSlot = season.playerDraftPicks.filter(
       (p) => p.participantId === undonePick.participantId
@@ -5502,6 +5583,7 @@ const AdminActions = {
         // Joker Swap eligibility) already just reads these two fields.
         // Absent for every normal pick, exactly as before this feature.
         ...(pick.isJoker && { isJoker: true, jokerPosition: pick.jokerPosition }),
+        ...(pick.privilegeType && { privilegeType: pick.privilegeType }),
       });
     }
 

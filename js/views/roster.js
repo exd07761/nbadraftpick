@@ -182,10 +182,15 @@ const PublicRosterView = {
                     <td colspan="6" class="muted"><em>EMPTY — draft slot vacated</em></td>
                   </tr>`;
               }
+              const privilegeMarker = e.privilegeType === 'ace'
+                ? '<span class="draft-joker-tag">ACE</span> '
+                : e.isJoker || e.privilegeType === 'joker'
+                  ? '<span class="draft-joker-tag">JOKER</span> '
+                  : '';
               return `
                 <tr>
                   <td>${slotLabel}</td>
-                  <td>${p ? escapeHtml(p.name) : '<span class="muted">(removed)</span>'}</td>
+                  <td>${p ? `${privilegeMarker}${escapeHtml(p.name)}` : '<span class="muted">(removed)</span>'}</td>
                   <td>${p ? poolLabel(p.pool) : '—'}</td>
                   <td>${classificationBadge(e.isJoker ? 'PINK' : e.classification)}</td>
                   <td>${p ? escapeHtml(e.effectivePosition || p.position || '—') : '—'}${e.isJoker ? ' <span title="Joker-assigned position">🃏</span>' : ''}</td>

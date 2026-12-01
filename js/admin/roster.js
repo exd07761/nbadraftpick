@@ -224,10 +224,15 @@ const AdminRosterView = {
               </tr>`;
           }
           const canJoker = editing && p && jokerEligibleIds.has(p.id);
+          const privilegeMarker = e.privilegeType === 'ace'
+            ? '<span class="draft-joker-tag">ACE</span> '
+            : e.isJoker || e.privilegeType === 'joker'
+              ? '<span class="draft-joker-tag">JOKER</span> '
+              : '';
           return `
             <tr ${editing && p ? `class="roster-manual-edit-row" data-manual-action="openRosterEntry" data-participant-id="${escapeHtml(participant.id)}" data-player-id="${escapeHtml(p.id)}" data-can-joker="${canJoker ? 'true' : 'false'}" tabindex="0" aria-label="Edit roster entry: ${escapeHtml(p.name)}"` : ''}>
               <td class="roster-pick-num">${slotLabel}</td>
-              <td>${p ? escapeHtml(p.name) : '<span class="muted">(removed)</span>'}</td>
+              <td>${p ? `${privilegeMarker}${escapeHtml(p.name)}` : '<span class="muted">(removed)</span>'}</td>
               <td>${p ? poolLabel(p.pool) : '—'}</td>
               <td>${this._classificationBadge(e.isJoker ? 'PINK' : e.classification)}</td>
               <td>${p ? escapeHtml(e.effectivePosition || p.position || '—') : '—'}${e.isJoker ? ' <span title="Joker-assigned position">🃏</span>' : ''}</td>
