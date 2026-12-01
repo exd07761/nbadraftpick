@@ -1207,6 +1207,11 @@ function generateRoundRobinRounds(teamIds) {
   const fixed = ids[0];
   let rotating = ids.slice(1);
 
+  // Stable ranks let us orient the complete matchup graph as a balanced
+  // tournament: every team gets exactly floor((N-1)/2) home games when N
+  // is odd, and either floor((N-1)/2) or ceil((N-1)/2) when N is even.
+  // Pairings and round order remain the standard circle-method output.
+  const rankByTeam = new Map(teamIds.map((teamId, rank) => [teamId, rank]));
   const rounds = [];
   for (let r = 0; r < numRounds; r++) {
     const arrangement = [fixed, ...rotating];
@@ -1217,7 +1222,7 @@ function generateRoundRobinRounds(teamIds) {
       if (a === null && b === null) continue; // can't both be the BYE
       const teamA = a === null ? b : a;
       const teamB = a === null || b === null ? null : b;
-      matchups.push({
+      const matchup = {
         id: generateId("m"),
         teamA,
         teamB, // null => BYE for teamA this round
@@ -1227,7 +1232,30 @@ function generateRoundRobinRounds(teamIds) {
         winner: null,
         streamer: null,
         playedAt: null,
-      });
+      };
+
+      if (teamB !== null) {
+        const rankA = rankByTeam.get(teamA);
+        const rankB = rankByTeam.get(teamB);
+        const distance = (rankB - rankA + teamIds.length) % teamIds.length;
+        let teamAIsHome;
+        if (teamIds.length % 2 === 1) {
+          // Odd team count: orient the cyclic tournament evenly. Each team
+          // receives exactly half of its games at home and half away.
+          teamAIsHome = distance <= Math.floor(teamIds.length / 2);
+        } else if (distance === teamIds.length / 2) {
+          // Even team count has one antipodal opponent per team. Orient
+          // those pairs consistently so exactly half the teams receive
+          // the extra home game; all remaining edges split evenly.
+          teamAIsHome = Math.min(rankA, rankB) % 2 === 0;
+        } else {
+          teamAIsHome = distance < teamIds.length / 2;
+        }
+        matchup.home = teamAIsHome ? teamA : teamB;
+        matchup.away = teamAIsHome ? teamB : teamA;
+      }
+
+      matchups.push(matchup);
     }
     rounds.push({ round: r + 1, matchups });
     // Rotate: last element of `rotating` moves to the front.

@@ -239,15 +239,19 @@ const Nba2kImport = {
         continue;
       }
 
-      // Phase 8.3.1: only 75 <= overall <= 99 is imported into
-      // nba2k_players. This is NEW filtering — no OVR range check
-      // existed in this file before this phase; the fresh NBA2KAPI
-      // datasets contain many records outside this range that must
-      // never reach the RPC. Excluded records are neither an error nor
-      // a warning (nothing is wrong with them) — they're simply out of
-      // scope for this table, tracked separately in excludedByOverall.
+      // Current roster refresh rule:
+      // Existing Current players are allowed through at ANY valid OVR,
+      // including below 75, so rating downgrades are reflected.
+      // New players still require OVR 75-99. Classics/All-Time retain
+      // the original 75-99 threshold. Existing status is known after
+      // the read-only slug lookup, so low-rated Current candidates are
+      // normalized first and filtered from creates after that lookup.
       const overallNum = Number(overall);
-      if (overallNum < 75 || overallNum > 99) {
+      if (overallNum < 0 || overallNum > 99) {
+        excludedByOverall++;
+        continue;
+      }
+      if (overallNum < 75 && teamType !== 'curr') {
         excludedByOverall++;
         continue;
       }
@@ -379,8 +383,16 @@ const Nba2kImport = {
       return;
     }
 
-    const toCreate = normalized.filter(n => !existingPlayers.has(n.slug));
+    // Existing Current players refresh even when their OVR falls below 75.
+    // New players below 75 remain excluded from import.
+    const toCreate = normalized.filter(n =>
+      !existingPlayers.has(n.slug) && n.doc.overall >= 75 && n.doc.overall <= 99
+    );
     const toUpdate = normalized.filter(n => existingPlayers.has(n.slug));
+    excludedByOverall += normalized.filter(n =>
+      !existingPlayers.has(n.slug) && n.doc.teamType === 'curr' &&
+      (n.doc.overall < 75 || n.doc.overall > 99)
+    ).length;
 
     this._lastParsed = {
       sourceTotal,
@@ -404,13 +416,14 @@ const Nba2kImport = {
         <div><span class="backup-latest-label">Existing:</span> ${existingPlayers.size}</div>
         <div><span class="backup-latest-label">New:</span> ${toCreate.length}</div>
         <div><span class="backup-latest-label">Updates:</span> ${toUpdate.length}</div>
-        <div><span class="backup-latest-label">Excluded (OVR outside 75–99):</span> ${excludedByOverall}</div>
+        <div><span class="backup-latest-label">Excluded new players (OVR below 75):</span> ${excludedByOverall}</div>
         <div><span class="backup-latest-label">Validation warnings:</span> ${warnings.length}</div>
         <div><span class="backup-latest-label">Validation errors:</span> ${errors.length}</div>
       </div>
       <p class="helper-text" style="margin-top:0.5rem;">
-        For existing players, <code>name</code> and <code>positions</code> are preserved from the
-        current database record and will NOT be overwritten by this dataset — every other field
+        Existing players are updated from the source, including ratings below 75 for Current players.
+        New players below 75 are excluded. For existing players, <code>name</code> and <code>positions</code>
+        are preserved from the current database record and will NOT be overwritten by this dataset — every other field
         updates from the source data. New players use the source data as-is, positions included.
         <code>badges</code> updates normally when the source provides a badge list (including an
         explicit empty one) — only a genuinely missing/invalid source badge list falls back to
@@ -466,9 +479,26 @@ const Nba2kImport = {
       const chunk = slugs.slice(i, i + CHUNK);
       if (!chunk.length) continue;
       const rows = await SupabaseQuery.select(this.TABLE, qb =>
-        qb.select('slug, name, positions, badges').in('slug', chunk)
+        qb.select('slug, name, positions, badges, attributes').in('slug', chunk)
       );
-      rows.forEach(row => existing.set(row.slug, { name: row.name, positions: row.positions, badges: row.badges }));
+      rows.forEach(row => existing.set(row.slug, { name: row.name, positions: row.positions, badges: row.badges, attributes: row.attributes }));
+    }
+
+    // Read Green Pool assignments separately. The source positions are
+    // authoritative for assigned Green positions, but UNASSIGNED/null
+    // must never be auto-filled from NBA2KAPI.
+    for (let i = 0; i < slugs.length; i += CHUNK) {
+      const chunk = slugs.slice(i, i + CHUNK);
+      if (!chunk.length) continue;
+      const poolRows = await SupabaseQuery.select('nba2k27_pool', qb =>
+        qb.select('nba2k_ref, pool, position').in('nba2k_ref', chunk)
+      );
+      poolRows.forEach(row => {
+        const current = existing.get(row.nba2k_ref) || {};
+        current.pool = row.pool;
+        current.poolPosition = row.position;
+        existing.set(row.nba2k_ref, current);
+      });
     }
     return existing;
   },
@@ -514,7 +544,7 @@ const Nba2kImport = {
       team: doc.team,
       team_type: doc.teamType,
       overall: doc.overall,
-      positions: existing ? existing.positions : doc.positions,
+      positions: existing && doc.teamType !== 'curr' ? existing.positions : doc.positions,
       height: doc.height,
       weight: doc.weight,
       wingspan: doc.wingspan,
@@ -522,7 +552,7 @@ const Nba2kImport = {
       player_url: doc.playerUrl,
       player_image: doc.playerImage,
       team_img: doc.teamImg,
-      attributes: doc.attributes,
+      attributes: existing ? existing.attributes : doc.attributes,
       badges: preserveBadges ? existing.badges : doc.badges,
       last_updated: doc.lastUpdated,
     };
@@ -577,6 +607,23 @@ const Nba2kImport = {
         // column, matching Firestore's old merge:false "never leaves a
         // stale value behind" behavior.
         await SupabaseQuery.callWriteRpc('bulk_upsert_nba2k_players', { p_players: payload });
+
+        // Sync only already-assigned Green Pool positions to the JSON
+        // primary position. Never fill null/UNASSIGNED positions.
+        const positionUpdates = chunk
+          .filter(item => item.doc.teamType === 'curr')
+          .map(item => {
+            const existing = this._lastParsed.existingPlayers.get(item.slug);
+            const primary = Array.isArray(item.doc.positions) ? item.doc.positions[0] : null;
+            if (!existing || existing.pool !== 'green' ||
+                !['PG', 'SG', 'SF', 'PF', 'C'].includes(existing.poolPosition) ||
+                !['PG', 'SG', 'SF', 'PF', 'C'].includes(primary)) return null;
+            return { nba2k_ref: item.slug, position: primary };
+          })
+          .filter(Boolean);
+        if (positionUpdates.length) {
+          await SupabaseQuery.callWriteRpc('sync_nba2k27_green_positions', { p_updates: positionUpdates });
+        }
         processed += chunk.length;
       }
 
@@ -587,7 +634,7 @@ const Nba2kImport = {
           <div>Created: ${toCreate.length}</div>
           <div>Updated: ${toUpdate.length}</div>
           <div>Skipped (validation errors): ${errors.length}</div>
-          <div>Excluded (OVR outside 75–99): ${excludedByOverall}</div>
+          <div>Excluded new players (OVR below 75): ${excludedByOverall}</div>
           <div>Warnings (non-fatal): ${warnings.length}</div>
           <div style="margin-top:0.5rem;">Breakdown — Current: ${categoryCounts.curr} · Classics: ${categoryCounts.class} · All-Time: ${categoryCounts.allt}${categoryCounts.other ? ` · Other: ${categoryCounts.other}` : ''}</div>
           <div>Source records in file: ${sourceTotal}</div>
