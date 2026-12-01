@@ -46,6 +46,20 @@ function makeEnv(opts = {}) {
   } = opts;
 
   const sandbox = {};
+  sandbox.window = { USE_SUPABASE_SYNC: false };
+  sandbox.SupabaseReadsCore = {
+    getLiveNba2k27Players: async () => Object.entries(nba2k27PoolDocs).map(([slug, entry]) => ({
+      id: `p27live_${slug}`,
+      nba2kRef: slug,
+      name: nba2kPlayersDocs[slug]?.name || slug,
+      position: entry.position,
+      positions: [entry.position],
+      overall: nba2kPlayersDocs[slug]?.overall || 85,
+      pool: entry.pool,
+      seasonId: '__LIVE_NBA2K27_POOL__',
+      ...entry,
+    })),
+  };
   vm.createContext(sandbox);
 
   let leagueDoc = initialLeagueDoc || { exists: true, data: () => ({ seasons: {}, players: {}, settings: {} }), metadata: { hasPendingWrites: false } };
@@ -79,7 +93,7 @@ function makeEnv(opts = {}) {
   vm.runInContext(dataSrc, sandbox, { filename: 'data.js' });
   vm.runInContext(
     'this.FirebaseSync = FirebaseSync; this.LeagueData = LeagueData; this.AdminActions = AdminActions; ' +
-    'this.LiveNba2k27PoolCache = LiveNba2k27PoolCache; this.LIVE_NBA2K27_POOL_SCOPE = LIVE_NBA2K27_POOL_SCOPE;',
+    'this.SupabaseLiveNba2k27PoolCache = SupabaseLiveNba2k27PoolCache; this.LIVE_NBA2K27_POOL_SCOPE = LIVE_NBA2K27_POOL_SCOPE;',
     sandbox,
     { filename: 'export.js' }
   );
@@ -106,7 +120,7 @@ console.log('NBA2K27 live-pool audit fixes — scoping + orphan cleanup');
 
   await test('1. a live NBA2K27 season receives live pool players', async () => {
     const { sandbox } = makeEnv();
-    await sandbox.LiveNba2k27PoolCache.ensureLoaded();
+    await sandbox.SupabaseLiveNba2k27PoolCache.ensureLoaded();
     const season = sandbox.AdminActions.createSeason('Live Season', null, true);
     assert.strictEqual(season.playerPoolScope, sandbox.LIVE_NBA2K27_POOL_SCOPE);
 
@@ -126,7 +140,7 @@ console.log('NBA2K27 live-pool audit fixes — scoping + orphan cleanup');
       }),
     };
     const { sandbox } = makeEnv({ initialLeagueDoc });
-    await sandbox.LiveNba2k27PoolCache.ensureLoaded();
+    await sandbox.SupabaseLiveNba2k27PoolCache.ensureLoaded();
 
     const available = sandbox.LeagueData.getAvailablePlayers('s_legacy');
     assert.strictEqual(available.length, 1, 'only the legacy season\'s own real player, no live-pool leak');
@@ -148,7 +162,7 @@ console.log('NBA2K27 live-pool audit fixes — scoping + orphan cleanup');
       }),
     };
     const { sandbox } = makeEnv({ initialLeagueDoc });
-    await sandbox.LiveNba2k27PoolCache.ensureLoaded();
+    await sandbox.SupabaseLiveNba2k27PoolCache.ensureLoaded();
 
     const available = sandbox.LeagueData.getAvailablePlayers(oldId);
     assert.strictEqual(available.length, 1);
@@ -158,7 +172,7 @@ console.log('NBA2K27 live-pool audit fixes — scoping + orphan cleanup');
 
   await test('4. a public/non-season context does not globally receive live pool players', async () => {
     const { sandbox } = makeEnv();
-    await sandbox.LiveNba2k27PoolCache.ensureLoaded();
+    await sandbox.SupabaseLiveNba2k27PoolCache.ensureLoaded();
     sandbox.AdminActions.createSeason('Live Season', null, true); // a live season now exists
 
     // getAllPlayers() with NO seasonId — exactly what views/home.js and
@@ -194,7 +208,7 @@ console.log('NBA2K27 live-pool audit fixes — scoping + orphan cleanup');
 
   await test('5. deleting a season removes only that season\'s own stored player records', async () => {
     const { sandbox, getWriteLog } = makeEnv({ initialLeagueDoc: oldStyleFixture() });
-    sandbox.AdminActions.deleteSeason('s_a');
+    await sandbox.AdminActions.deleteSeason('s_a');
 
     const write = getWriteLog()[getWriteLog().length - 1];
     assert.ok(!write.seasons.s_a, 'season A itself must be gone');
@@ -204,7 +218,7 @@ console.log('NBA2K27 live-pool audit fixes — scoping + orphan cleanup');
 
   await test('6. deleting one season leaves another season\'s player records intact', async () => {
     const { sandbox, getWriteLog } = makeEnv({ initialLeagueDoc: oldStyleFixture() });
-    sandbox.AdminActions.deleteSeason('s_a');
+    await sandbox.AdminActions.deleteSeason('s_a');
 
     const write = getWriteLog()[getWriteLog().length - 1];
     assert.ok(write.seasons.s_b, 'season B must still exist');
@@ -214,7 +228,7 @@ console.log('NBA2K27 live-pool audit fixes — scoping + orphan cleanup');
 
   await test('6b. deleting an old-style season never touches a shared/unscoped-pool player with no seasonId', async () => {
     const { sandbox, getWriteLog } = makeEnv({ initialLeagueDoc: oldStyleFixture() });
-    sandbox.AdminActions.deleteSeason('s_a');
+    await sandbox.AdminActions.deleteSeason('s_a');
 
     const write = getWriteLog()[getWriteLog().length - 1];
     assert.ok(write.players.p_shared_1, 'a player with no seasonId (shared/unscoped pool) must never be deleted');
@@ -222,7 +236,7 @@ console.log('NBA2K27 live-pool audit fixes — scoping + orphan cleanup');
 
   await test('6c. deleting an UNSCOPED legacy season deletes nothing from data.players at all', async () => {
     const { sandbox, getWriteLog } = makeEnv({ initialLeagueDoc: oldStyleFixture() });
-    sandbox.AdminActions.deleteSeason('s_unscoped');
+    await sandbox.AdminActions.deleteSeason('s_unscoped');
 
     const write = getWriteLog()[getWriteLog().length - 1];
     assert.ok(!write.seasons.s_unscoped, 'the unscoped season itself must be gone');
@@ -233,9 +247,9 @@ console.log('NBA2K27 live-pool audit fixes — scoping + orphan cleanup');
 
   await test('7. live p27live_* records are never persisted, including across a deleteSeason() call', async () => {
     const { sandbox, getWriteLog } = makeEnv();
-    await sandbox.LiveNba2k27PoolCache.ensureLoaded();
+    await sandbox.SupabaseLiveNba2k27PoolCache.ensureLoaded();
     const live = sandbox.AdminActions.createSeason('Live Season', null, true);
-    sandbox.AdminActions.deleteSeason(live.id); // deleting a live-pool season must be a no-op on players
+    await sandbox.AdminActions.deleteSeason(live.id); // deleting a live-pool season must be a no-op on players
 
     const write = getWriteLog()[getWriteLog().length - 1];
     assert.deepStrictEqual(Object.keys(write.players || {}), [], 'no p27live_* record should ever appear in a write, before or after deleting the season');
@@ -243,7 +257,7 @@ console.log('NBA2K27 live-pool audit fixes — scoping + orphan cleanup');
 
   await test('8. existing live-pool creation/availability behavior is unchanged for a season that IS live-scoped', async () => {
     const { sandbox } = makeEnv();
-    await sandbox.LiveNba2k27PoolCache.ensureLoaded();
+    await sandbox.SupabaseLiveNba2k27PoolCache.ensureLoaded();
     const season = sandbox.AdminActions.createSeason('Live Season', null, true);
     assert.strictEqual(sandbox.LeagueData.getAvailablePlayers(season.id).length, 1);
   });

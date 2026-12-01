@@ -3884,7 +3884,7 @@ const AdminActions = {
     saveData(data);
   },
 
-  deleteSeason(seasonId) {
+  async deleteSeason(seasonId) {
     const data = loadData();
     const season = data.seasons[seasonId];
     if (!season) throw new Error("Season not found");
@@ -3925,7 +3925,11 @@ const AdminActions = {
       });
     }
 
-    saveData(data);
+    // Deletion is destructive and must not be reported before the cloud
+    // confirms it. Unlike ordinary edits, this operation waits for the
+    // server-confirmed full-document write; SupabaseSync also refreshes its
+    // cache from the authoritative row before rejecting a failed save.
+    await ActiveSync.saveAndConfirm(data);
   },
 
   /**
