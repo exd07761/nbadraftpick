@@ -149,20 +149,9 @@ console.log('ok - Ace classification takes precedence over a stale Joker flag');
 assert.match(read('js/admin/draft.js'), /value="ace"/);
 assert.match(read('js/admin/draft.js'), /value="joker"/);
 console.log('ok - Ace and Joker options remain available in the draft confirmation modal');
-{
-  const currentSeason = season();
-  currentSeason.draftPrivileges = {
-    p1: { type: 'ace', status: 'available', source: 'upgraded', history: [{ type: 'upgraded', from: 'joker', to: 'ace' }] },
-    p2: { type: 'joker', status: 'consumed', source: 'direct', history: [{ type: 'used', privilege: 'joker' }] },
-    p3: { type: 'ace', status: 'consumed', source: 'upgraded', history: [{ type: 'used', privilege: 'joker' }, { type: 'upgraded', from: 'joker', to: 'ace', status: 'consumed' }] },
-  };
-  const board = AdminDraftView._renderPrivilegeBoard(currentSeason, { draftComplete: false });
-  assert.match(board, /Ace · Available · Upgraded from Joker/);
-  assert.match(board, /Joker · Used/);
-  assert.match(board, /Ace · Used · Upgraded from Joker · Used as Joker before upgrade/);
-  assert.match(board, /Upgrade Joker to Ace/);
-  console.log('ok - admin privilege board shows type, usage status, upgrade action, and history context');
-}
+assert.equal(AdminDraftView._renderPrivilegeBoard, undefined, 'the Draft Privileges sidebar panel is removed');
+assert.doesNotMatch(read('js/admin/draft.js'), /Draft Privileges|data-draft-privilege-action|Assign Joker|Upgrade Joker to Ace|Draft privilege/);
+console.log('ok - Admin Draft no longer renders participant privilege management UI');
 assert.match(read('css/admin.css'), /\.draft-joker-tag\s*\{[^}]*color:\s*#c2185b/s);
 assert.match(read('css/public-theme.css'), /\.draft-joker-tag\s*\{[^}]*color:\s*#c2185b/s);
 console.log('ok - public roster marker reuses the existing Joker tag visual treatment');

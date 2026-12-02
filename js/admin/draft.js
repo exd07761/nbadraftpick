@@ -121,7 +121,6 @@ const AdminDraftView = {
         <div class="draft-body">
           <aside class="draft-sidebar">
             ${this._renderOnClockCard(season, state)}
-            ${this._renderPrivilegeBoard(season, state)}
             ${this._renderDraftRosterCard(season, state)}
             ${this._renderPositionNeedsCard(season, state)}
           </aside>
@@ -135,22 +134,6 @@ const AdminDraftView = {
       </div>`;
 
     this._bindEvents(container, season, state);
-    container.querySelectorAll('[data-draft-privilege-action]').forEach(button => button.addEventListener('click', () => {
-      AuthBoundary.requireAuth();
-      const participantId = button.dataset.participantId;
-      const participantName = season.participants[participantId]?.name || 'This participant';
-      try {
-        if (button.dataset.draftPrivilegeAction === 'assign-joker') {
-          AdminActions.assignDraftJoker(season.id, participantId, AuthBoundary.getCurrentUser()?.username || null);
-          showToast(`${participantName}'s Joker privilege assigned.`, 'success');
-        } else {
-          if (!confirm(`Upgrade ${participantName}'s Joker privilege to Ace? The original pick and used status are preserved. No pick or privilege use is added.`)) return;
-          AdminActions.upgradeDraftJokerToAce(season.id, participantId, AuthBoundary.getCurrentUser()?.username || null);
-          showToast(`${participantName}'s Joker privilege upgraded to Ace.`, 'success');
-        }
-        AdminApp.renderView('draft');
-      } catch (e) { showToast(e.message, 'error'); }
-    }));
   },
 
   _applyFilter(poolStatusList) {
@@ -180,11 +163,6 @@ const AdminDraftView = {
     }
 
     const abbr = season.nbaTeamAssignments[state.currentParticipantId];
-    const privilege = season.draftPrivileges?.[state.currentParticipantId];
-    const privilegeLabel = privilege
-      ? `${privilege.type === 'ace' ? 'Ace' : 'Joker'} — ${privilege.status === 'consumed' ? 'Used' : 'Available'}${privilege.source === 'upgraded' ? ' · Upgraded' : ''}`
-      : 'No privilege assigned';
-
     return `
       <div class="draft-card draft-otc-card">
         <div class="draft-card-label">On the Clock</div>
@@ -199,7 +177,6 @@ const AdminDraftView = {
         <div class="info-banner" style="margin-top:0.5rem;padding:0.5rem 0.75rem;font-size:0.85rem;">
           ⭐ ${state.picksNeededThisTurn} pick opportunities available this turn (earlier Skips banked some) — opportunity ${state.picksTakenThisTurn + 1} of ${state.picksNeededThisTurn}. Pick or Skip freely; a Skip here just banks another opportunity for next time.
         </div>` : ''}
-        <div class="draft-status-chip" style="margin-top:.6rem"><span class="status-label">Draft privilege</span><span class="status-value">${escapeHtml(privilegeLabel)}</span></div>
         <div class="otc-stats-grid">
           <div class="draft-status-chip">
             <span class="status-label">Round</span>
@@ -219,29 +196,6 @@ const AdminDraftView = {
           </div>
         </div>
       </div>`;
-  },
-
-  _renderPrivilegeBoard(season, state) {
-    const participants = (season.playerDraftOrder || []).map(id => season.participants[id]).filter(Boolean);
-    if (!participants.length) return '';
-    return `<div class="draft-card"><div class="draft-card-label">Draft Privileges</div>
-      <div class="draft-roster-list">${participants.map(p => {
-        const privilege = season.draftPrivileges?.[p.id];
-        const legacyUsed = (season.playerDraftPicks || []).some(pick => pick.participantId === p.id && (pick.isJoker || pick.privilegeType));
-        const usedEventIndex = privilege?.history?.findIndex(event => event.type === 'used' || event.type === 'legacy_used') ?? -1;
-        const upgradeEventIndex = privilege?.history?.findIndex(event => event.type === 'upgraded') ?? -1;
-        const usageTiming = privilege?.status === 'consumed' && privilege.source === 'upgraded'
-          ? usedEventIndex >= 0 && upgradeEventIndex >= 0 && usedEventIndex < upgradeEventIndex ? ' · Used as Joker before upgrade' : ' · Used as Ace after upgrade'
-          : '';
-        const stateLabel = privilege
-          ? `${privilege.type === 'ace' ? 'Ace' : 'Joker'} · ${privilege.status === 'consumed' ? 'Used' : 'Available'}${privilege.source === 'upgraded' ? ' · Upgraded from Joker' : ''}${usageTiming}`
-          : legacyUsed ? 'Joker · Used (legacy)' : 'No privilege';
-        return `<div class="draft-roster-row"><span class="drr-name">${escapeHtml(p.name)}</span><span class="draft-privilege-state">${escapeHtml(stateLabel)}</span>
-          ${!state.draftComplete && !privilege && !legacyUsed ? `<button class="btn btn-sm btn-ghost" data-draft-privilege-action="assign-joker" data-participant-id="${p.id}">Assign Joker</button>` : ''}
-          ${!state.draftComplete && (!privilege ? legacyUsed : privilege.type === 'joker') ? `<button class="btn btn-sm btn-primary" data-draft-privilege-action="upgrade-ace" data-participant-id="${p.id}">Upgrade Joker to Ace</button><small class="muted">Upgrading preserves usage. A used Joker stays used.</small>` : ''}
-          ${privilege?.history?.length ? `<details><summary>History</summary><ul class="muted">${privilege.history.map(h => `<li>${escapeHtml(h.type)}${h.privilege ? ` · ${escapeHtml(h.privilege)}` : h.from && h.to ? ` · ${escapeHtml(h.from)} → ${escapeHtml(h.to)}` : ''}${h.status ? ` · ${escapeHtml(h.status)}` : ''} · ${escapeHtml(h.timestamp || 'Legacy record')}</li>`).join('')}</ul></details>` : ''}
-        </div>`;
-      }).join('')}</div></div>`;
   },
 
   _getDraftRatingPreview(season, participantId, player) {
