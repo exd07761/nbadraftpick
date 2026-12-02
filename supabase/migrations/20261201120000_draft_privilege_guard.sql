@@ -350,12 +350,13 @@ BEGIN
     END IF;
   END LOOP;
 
-  -- Do not let a full-document save delete a season that contains privilege
-  -- history. Seasons with no privilege records retain existing deletion
-  -- behavior.
+  -- Do not let a full-document save delete a real season that contains
+  -- privilege history. A test-season exception uses only OLD.data, so a
+  -- same-update marker cannot authorize deletion.
   IF TG_OP = 'UPDATE' THEN
     FOR v_season_id IN SELECT jsonb_object_keys(COALESCE(OLD.data->'seasons', '{}'::jsonb)) LOOP
       IF NOT (COALESCE(NEW.data->'seasons', '{}'::jsonb) ? v_season_id)
+         AND OLD.data->'seasons'->v_season_id->'isTestSeason' IS DISTINCT FROM 'true'::jsonb
          AND EXISTS (
            SELECT 1 FROM jsonb_object_keys(COALESCE(OLD.data->'seasons'->v_season_id->'draftPrivileges', '{}'::jsonb))
          ) THEN

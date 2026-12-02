@@ -19,10 +19,11 @@ function makeView(actionPromise, state = { seasonExists: true }) {
   const dom = new JSDOM('<div id="container"></div>');
   const container = dom.window.document.querySelector('#container');
   const toasts = [];
+  const confirmations = [];
   let renders = 0;
   const sandbox = {
     document: dom.window.document,
-    confirm: () => true,
+    confirm: message => { confirmations.push(message); return true; },
     escapeHtml: value => String(value),
     formatStatus: value => value,
     LIVE_NBA2K27_POOL_SCOPE: '__LIVE_NBA2K27_POOL__',
@@ -41,12 +42,14 @@ function makeView(actionPromise, state = { seasonExists: true }) {
   vm.runInContext(`${source}\nthis.__view = AdminSeasonsView;`, sandbox, { filename: 'seasons.js' });
   sandbox.__view.render(container);
   const button = container.querySelector('[data-action="deleteSeason"]');
-  return { container, button, toasts, state, get renders() { return renders; } };
+  const markButton = container.querySelector('[data-action="markTestSeason"]');
+  return { container, button, markButton, toasts, confirmations, state, get renders() { return renders; } };
 }
 
 (async () => {
   const pending = deferred();
   const success = makeView(pending.promise);
+  assert.ok(success.container.querySelector('#newSeasonIsTest'), 'new seasons expose an explicit test marker');
   const click = success.button.onclick();
   assert.equal(success.button.disabled, true);
   assert.deepEqual(success.toasts, [], 'no success toast while persistence is pending');
@@ -57,6 +60,9 @@ function makeView(actionPromise, state = { seasonExists: true }) {
   assert.match(success.toasts[0].message, /confirmed in the cloud/);
   assert.equal(success.renders, 1);
   console.log('ok - UI reports success only after the delete save resolves');
+
+  assert.equal(success.markButton, null, 'existing seasons have no test reclassification action');
+  console.log('ok - UI only offers test classification during season creation');
 
   const rejected = makeView(Promise.reject(Object.assign(new Error('auth denied'), { code: '42501' })));
   await rejected.button.onclick();
