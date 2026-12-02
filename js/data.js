@@ -3839,12 +3839,15 @@ const AdminActions = {
    *   supported for every season that already used it (that function is
    *   unmodified and still callable directly for a manual/retry seed of
    *   such a season), but is no longer how a NEW season gets scoped.
+   * @param isTestSeason — optional boolean. Only explicit true marks the
+   *   season as test data; missing/false keeps it protected as a real season.
    */
-  createSeason(name, financialSettings, scopePlayerPool) {
+  createSeason(name, financialSettings, scopePlayerPool, isTestSeason = false) {
     const data = loadData();
     const id = generateId("s");
     const season = createSeason(id, name);
     if (scopePlayerPool) season.playerPoolScope = LIVE_NBA2K27_POOL_SCOPE;
+    if (isTestSeason === true) season.isTestSeason = true;
 
     if (financialSettings && typeof financialSettings === "object") {
       for (const key of ["entryFee", "freeTrades", "freeSwaps"]) {
@@ -3902,28 +3905,14 @@ const AdminActions = {
     // records from already-deleted seasons, a real contributor to
     // `/league/main` exceeding Firestore's 1 MiB document limit).
     //
-    // The condition below (`season.playerPoolScope === seasonId`) is true
-    // ONLY for a season scoped the OLD way, where that invariant always
-    // holds by construction (seedSeasonFromNba2k27Pool sets both to the
-    // same value) — deliberately excluding:
-    //   - a live-pool season (`playerPoolScope === LIVE_NBA2K27_POOL_SCOPE`,
-    //     a fixed sentinel that can never equal a real `seasonId`): it has
-    //     no real stored player carrying that scope to begin with — its
-    //     players are synthetic and never persisted (LiveNba2k27PoolCache /
-    //     stripLiveNba2k27PoolPlayers above) — so this is naturally a
-    //     no-op for it, not a special case that needs its own branch.
-    //   - an unscoped season (`playerPoolScope` unset): its players (if
-    //     any) carry NO `seasonId` at all and may belong to the same
-    //     shared/global player pool other unscoped seasons also draft
-    //     from (confirmed against a real production backup — e.g. the
-    //     legacy NBA2K26 pool). Deleting every player with no `seasonId`
-    //     would silently wipe that shared pool out from under every other
-    //     season still using it — never done here.
-    if (season.playerPoolScope === seasonId) {
-      Object.keys(data.players).forEach((id) => {
-        if (data.players[id].seasonId === seasonId) delete data.players[id];
-      });
-    }
+    // Player records carry an explicit seasonId only when they belong to
+    // one season (including older manually seeded pools). Delete by that
+    // relationship regardless of the season's current pool mode. Shared
+    // legacy players have no seasonId and players for other seasons carry
+    // another id, so neither group can be touched here.
+    Object.keys(data.players).forEach((id) => {
+      if (data.players[id]?.seasonId === seasonId) delete data.players[id];
+    });
 
     // Deletion is destructive and must not be reported before the cloud
     // confirms it. Unlike ordinary edits, this operation waits for the

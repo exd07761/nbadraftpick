@@ -1,11 +1,15 @@
 -- Run only against a disposable PostgreSQL database after applying
--- 20261201120000_draft_privilege_guard.sql. The temp table invokes the same
+-- 20261201120000_draft_privilege_guard.sql and
+-- 20261201154028_allow_test_season_privilege_deletion.sql. The temp table invokes the same
 -- trigger function without writing to public.league_state.
 BEGIN;
 CREATE TEMP TABLE privilege_guard_probe(data jsonb);
 CREATE TRIGGER privilege_guard_probe_trigger
 BEFORE INSERT OR UPDATE OF data ON privilege_guard_probe
 FOR EACH ROW EXECUTE FUNCTION public.guard_draft_privilege_state();
+CREATE TRIGGER test_season_probe_trigger
+BEFORE INSERT OR UPDATE OF data ON privilege_guard_probe
+FOR EACH ROW EXECUTE FUNCTION public.guard_test_season_state();
 
 DO $test$
 DECLARE
@@ -127,4 +131,176 @@ BEGIN
     WHERE data->'seasons' ? 's';
 END
 $test$;
+
+-- Test-season deletion is permitted only when the persisted OLD document
+-- already carries isTestSeason=true. Privilege rows are nested inside each
+-- season, and the single league_state update removes them atomically.
+DO $test_season_delete$
+DECLARE
+  v_joker jsonb := jsonb_build_object(
+    'type','joker','status','available','source','direct',
+    'history',jsonb_build_array(jsonb_build_object(
+      'type','assigned','privilege','joker','source','direct','status','available')));
+  v_ace jsonb := jsonb_build_object(
+    'type','ace','status','consumed','source','direct',
+    'history',jsonb_build_array(
+      jsonb_build_object('type','assigned','privilege','ace','source','direct','status','available'),
+      jsonb_build_object('type','used','privilege','ace','pick','1','playerId','p_ace')));
+  v_ace_pick jsonb := jsonb_build_array(jsonb_build_object(
+    'pick',1,'participantId','p_ace','playerId','p_ace','privilegeType','ace'));
+  v_row jsonb;
+  v_deleted jsonb;
+  v_name text;
+  v_privileges jsonb;
+  v_picks jsonb;
+BEGIN
+  FOR v_name, v_privileges, v_picks IN
+    SELECT * FROM (VALUES
+      ('no privilege history', '{}'::jsonb, '[]'::jsonb),
+      ('Ace privilege history', jsonb_build_object('p_ace',v_ace), v_ace_pick),
+      ('Joker privilege history', jsonb_build_object('p_joker',v_joker), '[]'::jsonb),
+      ('Ace and Joker history', jsonb_build_object('p_ace',v_ace,'p_joker',v_joker), v_ace_pick)
+    ) AS cases(case_name, privilege_rows, draft_picks)
+  LOOP
+    v_row := jsonb_build_object(
+      'seasons', jsonb_build_object(
+        'test', jsonb_build_object('isTestSeason',true,'playerDraftPicks',v_picks,'draftPrivileges',v_privileges),
+        'other', jsonb_build_object('playerDraftPicks','[]'::jsonb,'draftPrivileges',jsonb_build_object('p_keep',v_joker))
+      ),
+      'players', jsonb_build_object(
+        'p_test',jsonb_build_object('id','p_test','seasonId','test'),
+        'p_other',jsonb_build_object('id','p_other','seasonId','other')
+      ),
+      'settings',jsonb_build_object('currentSeasonId','other','keep',true)
+    );
+    INSERT INTO privilege_guard_probe(data) VALUES (v_row);
+    v_deleted := jsonb_set(v_row, '{seasons}', (v_row->'seasons') - 'test'::text);
+    v_deleted := jsonb_set(v_deleted, '{players}', (v_deleted->'players') - 'p_test'::text);
+    UPDATE privilege_guard_probe SET data = v_deleted WHERE data = v_row;
+    IF NOT FOUND THEN RAISE EXCEPTION 'test season deletion did not update the probe: %', v_name; END IF;
+    IF EXISTS (SELECT 1 FROM privilege_guard_probe WHERE data->'seasons' ? 'test') THEN
+      RAISE EXCEPTION 'test season with % was not removed', v_name;
+    END IF;
+    IF NOT EXISTS (
+      SELECT 1 FROM privilege_guard_probe
+       WHERE data->'seasons'->'other' = v_row->'seasons'->'other'
+         AND data->'players' = v_deleted->'players'
+         AND data->'settings' = v_row->'settings'
+    ) THEN
+      RAISE EXCEPTION 'test season deletion changed other-season or unrelated data: %', v_name;
+    END IF;
+    DELETE FROM privilege_guard_probe WHERE data = v_deleted;
+    RAISE NOTICE 'PASS test season deletion with %', v_name;
+  END LOOP;
+
+  -- An ordinary save cannot reclassify an existing season. A deletion save
+  -- then remains rejected because its OLD persisted marker is absent. Since
+  -- save_league_state accepts a final full document, a deleted season cannot
+  -- carry an in-document marker in that same request.
+  v_row := jsonb_build_object(
+    'seasons', jsonb_build_object(
+      'real', jsonb_build_object('playerDraftPicks','[]'::jsonb,'draftPrivileges',jsonb_build_object('p1',v_joker)),
+      'other', jsonb_build_object('playerDraftPicks','[]'::jsonb)
+    ),
+    'players',jsonb_build_object('p_real',jsonb_build_object('id','p_real','seasonId','real')),
+    'settings',jsonb_build_object('currentSeasonId','real')
+  );
+  INSERT INTO privilege_guard_probe(data) VALUES (v_row);
+  v_deleted := jsonb_set(v_row, '{seasons,real,isTestSeason}', 'true'::jsonb);
+  BEGIN
+    UPDATE privilege_guard_probe SET data = v_deleted WHERE data = v_row;
+    RAISE EXCEPTION 'expected existing real-season reclassification rejection';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  v_deleted := jsonb_set(v_row, '{seasons}', (v_row->'seasons') - 'real'::text);
+  v_deleted := jsonb_set(v_deleted, '{players}', (v_deleted->'players') - 'p_real'::text);
+  BEGIN
+    UPDATE privilege_guard_probe SET data = v_deleted WHERE data = v_row;
+    RAISE EXCEPTION 'expected same-request test marking/deletion rejection';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  IF NOT EXISTS (SELECT 1 FROM privilege_guard_probe WHERE data = v_row) THEN
+    RAISE EXCEPTION 'reclassification/deletion rejection changed persisted state';
+  END IF;
+  DELETE FROM privilege_guard_probe WHERE data = v_row;
+
+  -- Existing unmarked seasons stay unmarked across unrelated full-document
+  -- updates, and an existing true marker cannot be removed or downgraded.
+  v_row := jsonb_build_object(
+    'seasons', jsonb_build_object(
+      'legacy', jsonb_build_object('playerDraftPicks','[]'::jsonb),
+      'test', jsonb_build_object('isTestSeason',true,'playerDraftPicks','[]'::jsonb)
+    ),
+    'settings',jsonb_build_object('keep',true)
+  );
+  INSERT INTO privilege_guard_probe(data) VALUES (v_row);
+  v_deleted := jsonb_set(v_row, '{settings,keep}', 'false'::jsonb);
+  UPDATE privilege_guard_probe SET data = v_deleted WHERE data = v_row;
+  IF (SELECT data->'seasons'->'legacy' ? 'isTestSeason' FROM privilege_guard_probe WHERE data = v_deleted)
+     OR (SELECT data->'seasons'->'test'->'isTestSeason' IS DISTINCT FROM 'true'::jsonb
+         FROM privilege_guard_probe WHERE data = v_deleted) THEN
+    RAISE EXCEPTION 'unrelated update changed test-season classifications';
+  END IF;
+  v_row := v_deleted;
+  v_deleted := jsonb_set(v_row, '{seasons,test}',
+    (v_row->'seasons'->'test') - 'isTestSeason');
+  BEGIN
+    UPDATE privilege_guard_probe SET data = v_deleted WHERE data = v_row;
+    RAISE EXCEPTION 'expected persisted test-season marker removal rejection';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  IF NOT EXISTS (SELECT 1 FROM privilege_guard_probe WHERE data = v_row) THEN
+    RAISE EXCEPTION 'test-season marker removal rejection changed persisted state';
+  END IF;
+  DELETE FROM privilege_guard_probe WHERE data = v_row;
+
+  -- A real season with privilege history is still protected. The rejected
+  -- update also attempts player cleanup; the statement must roll back both.
+  v_row := jsonb_build_object(
+    'seasons', jsonb_build_object(
+      'real', jsonb_build_object('playerDraftPicks','[]'::jsonb,'draftPrivileges',jsonb_build_object('p1',v_joker)),
+      'other', jsonb_build_object('playerDraftPicks','[]'::jsonb,'draftPrivileges',jsonb_build_object('p_keep',v_joker))
+    ),
+    'players',jsonb_build_object('p_real',jsonb_build_object('id','p_real','seasonId','real')),
+    'settings',jsonb_build_object('currentSeasonId','real')
+  );
+  INSERT INTO privilege_guard_probe(data) VALUES (v_row);
+  v_deleted := jsonb_set(v_row, '{seasons}', (v_row->'seasons') - 'real'::text);
+  v_deleted := jsonb_set(v_deleted, '{players}', (v_deleted->'players') - 'p_real'::text);
+  BEGIN
+    UPDATE privilege_guard_probe SET data = v_deleted WHERE data = v_row;
+    RAISE EXCEPTION 'expected real season with privilege history rejection';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+  IF NOT EXISTS (SELECT 1 FROM privilege_guard_probe WHERE data = v_row) THEN
+    RAISE EXCEPTION 'failed real-season deletion did not roll back all JSON changes';
+  END IF;
+  DELETE FROM privilege_guard_probe WHERE data = v_row;
+
+  -- Even an explicitly test-marked deletion rolls back as a whole if any
+  -- other season in the same full-document update violates the guard.
+  v_row := jsonb_build_object(
+    'seasons', jsonb_build_object(
+      'test', jsonb_build_object('isTestSeason',true,'playerDraftPicks','[]'::jsonb,'draftPrivileges',jsonb_build_object('p1',v_joker)),
+      'other', jsonb_build_object('playerDraftPicks','[]'::jsonb,'draftPrivileges',jsonb_build_object('p_keep',v_joker))
+    ),
+    'players',jsonb_build_object('p_test',jsonb_build_object('id','p_test','seasonId','test')),
+    'settings',jsonb_build_object('currentSeasonId','test')
+  );
+  INSERT INTO privilege_guard_probe(data) VALUES (v_row);
+  v_deleted := jsonb_set(v_row, '{seasons}',
+    jsonb_set((v_row->'seasons') - 'test'::text, '{other,playerDraftPicks}', '{}'::jsonb));
+  v_deleted := jsonb_set(v_deleted, '{players}', (v_deleted->'players') - 'p_test'::text);
+  BEGIN
+    UPDATE privilege_guard_probe SET data = v_deleted WHERE data = v_row;
+    RAISE EXCEPTION 'expected unrelated-season validation rejection';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+  IF NOT EXISTS (SELECT 1 FROM privilege_guard_probe WHERE data = v_row) THEN
+    RAISE EXCEPTION 'failed test-season deletion did not roll back scoped cleanup';
+  END IF;
+END
+$test_season_delete$;
 ROLLBACK;

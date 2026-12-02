@@ -8,14 +8,23 @@ const vm = require('node:vm');
 const syncSource = fs.readFileSync(path.join(__dirname, '..', 'js', 'supabase-sync.js'), 'utf8');
 const dataSource = fs.readFileSync(path.join(__dirname, '..', 'js', 'data.js'), 'utf8');
 
-function leagueFixture() {
+function leagueFixture({ isTestSeason = false, privileges = {}, picks = [] } = {}) {
   return {
     seasons: {
       s_delete: {
         id: 's_delete', name: 'Season to delete', status: 'setup',
-        playerPoolScope: 's_delete', playerDraftPicks: [], draftPrivileges: {},
+        ...(isTestSeason ? { isTestSeason: true } : {}),
+        playerPoolScope: 's_delete', playerDraftPicks: picks, draftPrivileges: privileges,
       },
-      s_keep: { id: 's_keep', name: 'Season to keep', status: 'setup', playerDraftPicks: [] },
+      s_keep: {
+        id: 's_keep', name: 'Season to keep', status: 'setup', playerDraftPicks: [],
+        draftPrivileges: {
+          p_keep: {
+            type: 'joker', status: 'available', source: 'direct',
+            history: [{ type: 'assigned', privilege: 'joker', source: 'direct', status: 'available' }],
+          },
+        },
+      },
     },
     players: {
       p_delete: { id: 'p_delete', name: 'Scoped player', seasonId: 's_delete' },
@@ -40,11 +49,31 @@ function makeEnv({ error = null, commitBeforeError = false, gateRpc = false } = 
       rpcCalls.push({ name, args });
       rpcStarted();
       const finish = () => {
-        if (commitBeforeError || !error) {
+        const reclassifiedSeason = Object.entries(row.data.seasons).some(([seasonId, season]) =>
+          Object.prototype.hasOwnProperty.call(args.p_data.seasons, seasonId)
+          && season.isTestSeason !== true
+          && args.p_data.seasons[seasonId].isTestSeason === true
+        );
+        const removedTestMarker = Object.entries(row.data.seasons).some(([seasonId, season]) =>
+          season.isTestSeason === true
+          && Object.prototype.hasOwnProperty.call(args.p_data.seasons, seasonId)
+          && args.p_data.seasons[seasonId].isTestSeason !== true
+        );
+        const protectedDeletion = Object.entries(row.data.seasons).some(([seasonId, season]) =>
+          !Object.prototype.hasOwnProperty.call(args.p_data.seasons, seasonId)
+          && Object.keys(season.draftPrivileges || {}).length > 0
+          && season.isTestSeason !== true
+        );
+        const rpcError = error || (reclassifiedSeason || removedTestMarker
+          ? { code: '23514', message: 'test-season classification is immutable after creation' }
+          : protectedDeletion
+          ? { code: '23514', message: 'seasons with draft privilege history cannot be removed' }
+          : null);
+        if (commitBeforeError || !rpcError) {
           row = { id: 'main', data: structuredClone(args.p_data), updated_at: 'v1' };
         }
-        return error
-          ? { data: null, error }
+        return rpcError
+          ? { data: null, error: rpcError }
           : { data: { updated_at: row.updated_at }, error: null };
       };
       if (!gateRpc) return Promise.resolve(finish());
@@ -70,6 +99,7 @@ function makeEnv({ error = null, commitBeforeError = false, gateRpc = false } = 
     sandbox,
     rpcCalls,
     get row() { return structuredClone(row); },
+    setRow(value) { row = structuredClone(value); },
     async init() { await sandbox.__sync.init(); },
     waitForRpc: () => started,
     releaseRpc: () => rpcGate(),
@@ -100,6 +130,129 @@ async function test(name, fn) {
     assert.ok(persisted.players.p_keep, 'unrelated player is preserved');
     assert.equal(persisted.settings.currentSeasonId, 's_keep');
     assert.equal(persisted.settings.keepThisSetting, true);
+    assert.deepEqual(persisted.seasons.s_keep.draftPrivileges, leagueFixture().seasons.s_keep.draftPrivileges,
+      'other seasons\' privilege history is untouched');
+    assert.equal(persisted.seasons.s_keep.isTestSeason, undefined,
+      'unmarked existing seasons remain unmarked');
+  });
+
+  const privilegeCases = [
+    ['without privilege history', {}, []],
+    ['with Ace privilege history', {
+      p_ace: {
+        type: 'ace', status: 'consumed', source: 'direct',
+        history: [
+          { type: 'assigned', privilege: 'ace', source: 'direct', status: 'available' },
+          { type: 'used', privilege: 'ace', pick: 1, playerId: 'p_ace_player' },
+        ],
+      },
+    }, [{ pick: 1, participantId: 'p_ace', playerId: 'p_ace_player', privilegeType: 'ace' }]],
+    ['with Joker privilege history', {
+      p_joker: {
+        type: 'joker', status: 'available', source: 'direct',
+        history: [{ type: 'assigned', privilege: 'joker', source: 'direct', status: 'available' }],
+      },
+    }, []],
+    ['with both Ace and Joker history', {
+      p_ace: {
+        type: 'ace', status: 'consumed', source: 'direct',
+        history: [
+          { type: 'assigned', privilege: 'ace', source: 'direct', status: 'available' },
+          { type: 'used', privilege: 'ace', pick: 1, playerId: 'p_ace_player' },
+        ],
+      },
+      p_joker: {
+        type: 'joker', status: 'available', source: 'direct',
+        history: [{ type: 'assigned', privilege: 'joker', source: 'direct', status: 'available' }],
+      },
+    }, [{ pick: 1, participantId: 'p_ace', playerId: 'p_ace_player', privilegeType: 'ace' }]],
+  ];
+
+  for (const [label, privileges, picks] of privilegeCases) {
+    await test(`marked test season deletes completely ${label}`, async () => {
+      const env = makeEnv();
+      // Seed a valid old row in the isolated test harness, including the marker
+      // that must exist before the delete update reaches the database guard.
+      const initial = env.row;
+      initial.data.seasons.s_delete.isTestSeason = true;
+      initial.data.seasons.s_delete.draftPrivileges = structuredClone(privileges);
+      initial.data.seasons.s_delete.playerDraftPicks = structuredClone(picks);
+      // Keep the sync's initial read aligned with the prepared server row.
+      env.setRow(initial);
+      await env.init();
+      await env.sandbox.__actions.deleteSeason('s_delete');
+      const persisted = env.row.data;
+      assert.equal(persisted.seasons.s_delete, undefined);
+      assert.equal(persisted.players.p_delete, undefined);
+      assert.ok(persisted.seasons.s_keep);
+      assert.ok(persisted.players.p_keep);
+      assert.deepEqual(persisted.seasons.s_keep.draftPrivileges, leagueFixture().seasons.s_keep.draftPrivileges);
+    });
+  }
+
+  await test('test deletion removes only player records tagged to it in any pool mode', async () => {
+    const env = makeEnv();
+    const initial = env.row;
+    initial.data.seasons.s_delete.isTestSeason = true;
+    initial.data.seasons.s_delete.playerPoolScope = '__LIVE_NBA2K27_POOL__';
+    env.setRow(initial);
+    await env.init();
+    await env.sandbox.__actions.deleteSeason('s_delete');
+    assert.equal(env.row.data.players.p_delete, undefined);
+    assert.ok(env.row.data.players.p_keep);
+  });
+
+  await test('ordinary saves cannot reclassify an existing real season', async () => {
+    const env = makeEnv();
+    await env.init();
+    const changed = structuredClone(env.row.data);
+    changed.seasons.s_delete.isTestSeason = true;
+    await assert.rejects(env.sandbox.__sync.saveAndConfirm(changed), error => error.code === '23514');
+    assert.equal(env.row.data.seasons.s_delete.isTestSeason, undefined);
+    assert.equal(env.sandbox.__sync.getCache().seasons.s_delete.isTestSeason, undefined);
+    assert.equal(typeof env.sandbox.__actions.markSeasonAsTest, 'undefined');
+  });
+
+  await test('ordinary saves preserve an existing test-season marker', async () => {
+    const env = makeEnv();
+    const initial = env.row;
+    initial.data.seasons.s_delete.isTestSeason = true;
+    env.setRow(initial);
+    await env.init();
+    const changed = structuredClone(env.row.data);
+    delete changed.seasons.s_delete.isTestSeason;
+    await assert.rejects(env.sandbox.__sync.saveAndConfirm(changed), error => error.code === '23514');
+    assert.equal(env.row.data.seasons.s_delete.isTestSeason, true);
+    assert.equal(env.sandbox.__sync.getCache().seasons.s_delete.isTestSeason, true);
+  });
+
+  await test('new seasons are marked as test only when the caller explicitly opts in', async () => {
+    const env = makeEnv();
+    await env.init();
+    const testSeason = env.sandbox.__actions.createSeason('Temporary Test', null, false, true);
+    const realSeason = env.sandbox.__actions.createSeason('Regular Season', null, false, false);
+    assert.equal(testSeason.isTestSeason, true);
+    assert.equal(realSeason.isTestSeason, undefined);
+    await env.sandbox.__sync.waitForPendingSave();
+    assert.equal(env.row.data.seasons[testSeason.id].isTestSeason, true);
+    assert.equal(env.row.data.seasons[realSeason.id].isTestSeason, undefined);
+  });
+
+  await test('real season with privilege history remains protected and other state rolls back', async () => {
+    const env = makeEnv();
+    const initial = env.row;
+    initial.data.seasons.s_delete.draftPrivileges = {
+      p_joker: {
+        type: 'joker', status: 'available', source: 'direct',
+        history: [{ type: 'assigned', privilege: 'joker', source: 'direct', status: 'available' }],
+      },
+    };
+    env.setRow(initial);
+    await env.init();
+    const before = env.row.data;
+    await assert.rejects(env.sandbox.__actions.deleteSeason('s_delete'), error => error.code === '23514');
+    assert.deepEqual(env.row.data, before);
+    assert.deepEqual(env.sandbox.__sync.getCache(), before);
   });
 
   for (const [label, failure, code] of [

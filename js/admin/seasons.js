@@ -37,6 +37,7 @@ const AdminSeasonsView = {
           <input type="number" id="newSeasonEntryFee" class="input input-sm" placeholder="Entry Fee" min="0" step="1" value="300" title="Entry Fee (₱)">
           <input type="number" id="newSeasonFreeTrades" class="input input-sm" placeholder="Free Trades" min="0" step="1" value="2" title="Free Trades">
           <input type="number" id="newSeasonFreeSwaps" class="input input-sm" placeholder="Free Swaps" min="0" step="1" value="2" title="Free Swaps">
+          <label class="helper-text"><input type="checkbox" id="newSeasonIsTest"> Test season (temporary data; can be deleted with draft privilege history)</label>
           <button class="btn btn-primary" id="btnCreateSeason">Create</button>
           <button class="btn btn-ghost" id="btnCancelSeason">Cancel</button>
         </div>
@@ -67,6 +68,7 @@ const AdminSeasonsView = {
                   <td>
                     ${escapeHtml(s.name)}
                     ${s.id === currentId ? '<span class="badge-current">CURRENT</span>' : ''}
+                    ${s.isTestSeason === true ? '<span class="status-chip status-draft" title="Test season; its records may be permanently deleted">TEST</span>' : ''}
                     ${s.playerPoolScope ? '<span class="status-chip" title="Drafts from the NBA2K27 player pool">NBA2K27 POOL</span>' : ''}
                   </td>
                   <td><span class="status-chip status-${s.status}">${formatStatus(s.status)}</span></td>
@@ -114,6 +116,7 @@ const AdminSeasonsView = {
       const createBtn = container.querySelector('#btnCreateSeason');
       createBtn.disabled = true;
       createBtn.textContent = 'Creating…';
+      const isTestSeason = container.querySelector('#newSeasonIsTest').checked;
 
       // Every new season is scoped to the live NBA2K27 pool automatically
       // (see AdminActions.createSeason's `scopePlayerPool` doc) — no
@@ -122,7 +125,11 @@ const AdminSeasonsView = {
       // nothing is copied into `data.players`/`league/main` here.
       let season;
       try {
-        season = AdminActions.createSeason(name, financialSettings, true);
+        season = AdminActions.createSeason(name, financialSettings, true, isTestSeason);
+        // The test marker is what grants the database guard's deletion
+        // exception, so do not report test-season creation until its save is
+        // confirmed. Ordinary season creation keeps its existing behavior.
+        if (isTestSeason) await ActiveSync.waitForPendingSave();
       } catch (e) {
         showToast(e.message, 'error');
         createBtn.disabled = false;
@@ -158,7 +165,11 @@ const AdminSeasonsView = {
           showToast('Current season updated.', 'success');
           AdminApp.renderView('seasons');
         } else if (action === 'deleteSeason') {
-          if (!confirm(`Delete season "${name}"? This cannot be undone.`)) return;
+          const season = LeagueData.getSeason(id);
+          const deleteMessage = season && season.isTestSeason === true
+            ? `Delete test season "${name}" and all of its draft privilege history and season-scoped records? This cannot be undone.`
+            : `Delete season "${name}"? This cannot be undone.`;
+          if (!confirm(deleteMessage)) return;
           btn.disabled = true;
           btn.textContent = 'Deleting…';
           try {
