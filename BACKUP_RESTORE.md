@@ -1,10 +1,15 @@
-# Firestore Backup & Restore
+# Backup & Restore
 
-This app uses two Firestore root collections today (see "What's backed
-up" below): `league` (its entire application state, in one document,
-`league/main` — see `js/data.js`) and `nba2k_players` (the imported NBA
-2K player database — see `js/nba2k-database.js` /
-`js/admin/nba2k-import.js`). There are two independent backup mechanisms:
+The application now uses Supabase as its data store. `public.league_state`
+(`id = 'main'`) is the canonical league state; `nba2k_players` and
+`nba2k27_pool` are the active relational datasets. Firebase Authentication
+remains the admin identity provider, while Firestore is no longer used by
+the application.
+
+The Admin → Backup page downloads a full `supabase-json-v1` backup, and
+`npm run restore:supabase` can restore that format. The Firebase Admin SDK
+CLI tools below are retained only to read or recover legacy Firestore
+archives; they do not back up or restore current application state.
 
 ### Local CLI Backup
 
@@ -12,36 +17,23 @@ up" below): `league` (its entire application state, in one document,
 npm run backup
 ```
 
-This remains the full Admin SDK backup mechanism described throughout
-this document, and continues to use the existing service-account
-authentication. It discovers every root collection and recursively walks
-every subcollection via the Admin SDK's `listCollections()` — nothing is
-hardcoded — so it stays correct even if more collections get added
-later.
+This is a legacy Firestore archive tool. It continues to use the existing
+service-account authentication and can read historical Firestore data.
+It does not include Supabase application data.
 
 ### Admin Panel Backup
 
-> **Update:** the Admin Panel backup now reads Supabase and downloads a
-> `supabase-json-v1` file ("Download Full Supabase JSON"). The description
-> below is the earlier Firestore-based design, kept for history. See
-> "Supabase backup & restore (`supabase-json-v1`)" below for the current
-> format and how to restore it.
+The Admin Panel backup reads Supabase and downloads a `supabase-json-v1`
+file ("Download Full Supabase JSON"). See "Supabase backup & restore
+(`supabase-json-v1`)" below for the format and restore instructions.
 
 ```text
-Admin → Backup → Download Full Firestore JSON
+Admin → Backup → Download Full Supabase JSON
 ```
 
-This is a browser-generated JSON backup, using the authenticated Firebase
-**Web** SDK — it does not use Cloud Functions or Cloud Storage (an
-earlier version did; that architecture was removed — see "Admin Panel
-backup — architecture" below). It is limited to whatever data the
-signed-in Admin can read through Firestore Security Rules, and — because
-the Web SDK has no equivalent of the Admin SDK's `listCollections()` — to
-a hand-maintained list of known collections (`js/admin/backup.js`) rather
-than genuine generic discovery. It is **not** identical to a Firebase
-Console native export, and is called a **Firestore JSON backup** here
-rather than that, since it isn't the native export format. See "Admin
-Panel backup — architecture" for the full limitation writeup.
+This is a browser-generated JSON backup using the signed-in admin's
+Supabase session. It includes `league_state/main`, `nba2k_players`, and
+`nba2k27_pool`. It does not write data or upload the file anywhere.
 
 ## Files created
 
