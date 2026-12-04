@@ -52,32 +52,26 @@ function test(name, fn) {
   }
 }
 
-// ─── data.js harness (real production logic, fake Firestore) ─────────────
+// ─── data.js harness (real production logic, Supabase adapter mock) ───────
 function makeSandbox(seasonData, random = Math.random) {
   let persistedData = { seasons: seasonData, players: {}, settings: {} };
-  const dataDoc = { exists: true, data: () => persistedData, metadata: { hasPendingWrites: false } };
   const writes = [];
   const sandbox = {
     console,
     Math: Object.create(Math),
-    window: { USE_SUPABASE_SYNC: false },
-    firebase: {
-      firestore: () => ({
-        collection: () => ({
-          doc: () => ({
-            onSnapshot: (onNext) => { onNext(dataDoc); return () => {}; },
-            set: (value) => { persistedData = JSON.parse(JSON.stringify(value)); writes.push(persistedData); return Promise.resolve(); },
-          }),
-        }),
-        enablePersistence: () => Promise.resolve(),
-      }),
+    window: {},
+    SupabaseSync: {
+      init() { return Promise.resolve(); }, getCache() { return persistedData; },
+      save(value) { persistedData = JSON.parse(JSON.stringify(value)); writes.push(persistedData); },
+      saveAndConfirm(value) { this.save(value); return Promise.resolve(value); },
+      waitForPendingSave() { return Promise.resolve(); }, onRemoteChange() { return () => {}; },
     },
   };
   sandbox.Math.random = random;
   vm.createContext(sandbox);
   vm.runInContext(dataSrc, sandbox, { filename: 'data.js' });
-  vm.runInContext('this.FirebaseSync = FirebaseSync; this.LeagueData = LeagueData; this.AdminActions = AdminActions;', sandbox, { filename: 'export.js' });
-  sandbox.FirebaseSync.init();
+  vm.runInContext('this.ActiveSync = ActiveSync; this.LeagueData = LeagueData; this.AdminActions = AdminActions;', sandbox, { filename: 'export.js' });
+  sandbox.SupabaseSync.init();
   return { LeagueData: sandbox.LeagueData, AdminActions: sandbox.AdminActions, getPersistedData: () => persistedData, writes };
 }
 

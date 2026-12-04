@@ -47,26 +47,21 @@ function test(name, fn) {
 }
 
 function makeSandbox(seasonData, playersData) {
-  const dataDoc = { exists: true, data: () => ({ seasons: seasonData, players: playersData || {}, settings: {} }), metadata: { hasPendingWrites: false } };
+  const cache = { seasons: seasonData, players: playersData || {}, settings: {} };
   const sandbox = {
     console,
     window: { USE_SUPABASE_SYNC: false },
-    firebase: {
-      firestore: () => ({
-        collection: () => ({
-          doc: () => ({
-            onSnapshot: (onNext) => { onNext(dataDoc); return () => {}; },
-            set: () => Promise.resolve(),
-          }),
-        }),
-        enablePersistence: () => Promise.resolve(),
-      }),
+    SupabaseSync: {
+      init() { return Promise.resolve(); }, getCache() { return cache; },
+      save(data) { Object.assign(cache, JSON.parse(JSON.stringify(data))); },
+      saveAndConfirm(data) { this.save(data); return Promise.resolve(data); },
+      waitForPendingSave() { return Promise.resolve(); }, onRemoteChange() { return () => {}; },
     },
   };
   vm.createContext(sandbox);
   vm.runInContext(src, sandbox, { filename: 'data.js' });
-  vm.runInContext('this.FirebaseSync = FirebaseSync; this.LeagueData = LeagueData; this.AdminActions = AdminActions;', sandbox, { filename: 'export.js' });
-  sandbox.FirebaseSync.init();
+  vm.runInContext('this.ActiveSync = ActiveSync; this.LeagueData = LeagueData; this.AdminActions = AdminActions;', sandbox, { filename: 'export.js' });
+  sandbox.SupabaseSync.init();
   return { LeagueData: sandbox.LeagueData, AdminActions: sandbox.AdminActions };
 }
 
