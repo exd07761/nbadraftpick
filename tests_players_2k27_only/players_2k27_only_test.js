@@ -10,8 +10,8 @@
  *   - Nba2k27PoolView itself (js/admin/nba2k-database.js) is loaded and
  *     exercised completely unmodified — this suite never patches or
  *     reimplements any of its rendering/editing logic.
- *   - No new Firestore reads/writes are introduced by players.js — every
- *     Firestore call in this suite is served by an in-memory fake, and
+ *   - No new database reads/writes are introduced by players.js — every
+ *     Supabase call in this suite is served by an in-memory fake, and
  *     test G asserts an exact, empty write log for a plain render.
  *   - Any pre-existing `league/main.players` data (representing
  *     historical/legacy records that must NOT be deleted, migrated, or
@@ -29,6 +29,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
+const { createSupabaseDatabaseFixture } = require('../tests/helpers/supabase-database-fixture');
 const assert = require('assert');
 const { JSDOM } = require('jsdom');
 
@@ -70,92 +71,16 @@ function makeEnv(opts = {}) {
   const window = dom.window;
   const document = window.document;
 
-  let leagueDoc = {
-    exists: true,
-    data: () => ({ seasons: {}, players: leaguePlayers, settings: {} }),
-    metadata: { hasPendingWrites: false },
-  };
-
-  const firestoreWrites = [];
-  let pool27Store = JSON.parse(JSON.stringify(nba2k27PoolDocs));
-
-  window.firebase = {
-    firestore: Object.assign(
-      () => ({
-        collection: (name) => {
-          if (name === 'league') {
-            return {
-              doc: () => ({
-                onSnapshot: (onNext) => { onNext(leagueDoc); return () => {}; },
-                set: (data) => {
-                  firestoreWrites.push({ collection: 'league', doc: 'main', op: 'set' });
-                  leagueDoc = { exists: true, data: () => data, metadata: { hasPendingWrites: false } };
-                  return Promise.resolve();
-                },
-              }),
-            };
-          }
-          if (name === 'nba2k27_pool') {
-            return {
-              get: () => Promise.resolve({
-                size: Object.keys(pool27Store).length,
-                docs: Object.keys(pool27Store).map(id => ({ id, data: () => pool27Store[id] })),
-              }),
-              doc: (slug) => ({
-                _collection: 'nba2k27_pool',
-                _slug: slug,
-                set: (payload, options) => {
-                  firestoreWrites.push({ collection: 'nba2k27_pool', doc: slug, op: 'set', merge: !!(options && options.merge), payload });
-                  const resolved = {};
-                  Object.keys(payload).forEach(k => {
-                    if (payload[k] && payload[k].__fieldValueDelete) { delete resolved[k]; return; }
-                    resolved[k] = payload[k];
-                  });
-                  pool27Store[slug] = options && options.merge
-                    ? Object.assign({}, pool27Store[slug], resolved)
-                    : resolved;
-                  Object.keys(payload).forEach(k => {
-                    if (payload[k] && payload[k].__fieldValueDelete) delete pool27Store[slug][k];
-                  });
-                  return Promise.resolve();
-                },
-                delete: () => {
-                  firestoreWrites.push({ collection: 'nba2k27_pool', doc: slug, op: 'delete' });
-                  delete pool27Store[slug];
-                  return Promise.resolve();
-                },
-              }),
-            };
-          }
-          if (name === 'nba2k_players') {
-            return { get: () => Promise.resolve({ docs: Object.keys(nba2kPlayersDocs).map(id => ({ id, data: () => nba2kPlayersDocs[id] })) }) };
-          }
-          return { get: () => Promise.resolve({ docs: [] }) };
-        },
-        enablePersistence: () => Promise.resolve(),
-        batch: () => {
-          const ops = [];
-          return {
-            set: (docRef, data) => { ops.push({ docRef, data }); },
-            commit: () => {
-              ops.forEach(({ docRef, data }) => {
-                firestoreWrites.push({ collection: docRef._collection, doc: docRef._slug, op: 'batchSet', payload: data });
-                pool27Store[docRef._slug] = data;
-              });
-              return Promise.resolve();
-            },
-          };
-        },
-      }),
-      { FieldValue: { delete: () => ({ __fieldValueDelete: true }) } }
-    ),
-  };
+  const pool27Store = JSON.parse(JSON.stringify(nba2k27PoolDocs));
+  const dbFixture = createSupabaseDatabaseFixture({ players: nba2kPlayersDocs, pool: pool27Store });
   window.AuthBoundary = { requireAuth: () => {} };
   window.confirm = () => true;
   window.normalizePlayerName = (n) => String(n || '').trim().toLowerCase();
 
   vm.createContext(window);
-  window.SupabaseSync = createSupabaseSyncFixture();
+  window.SupabaseSync = createSupabaseSyncFixture({ seasons: {}, players: leaguePlayers, settings: {} });
+  window.SupabaseQuery = { select: (table, build) => dbFixture.select(table, build), callWriteRpc: (name, args) => dbFixture.callWriteRpc(name, args) };
+  window.SupabaseLiveNba2k27PoolCache = { invalidate: () => {} };
   vm.runInContext(dataSrc, window, { filename: 'data.js' });
   vm.runInContext(sharedUtilsSrc, window, { filename: 'shared-utils.js' });
   window.toasts = [];
@@ -179,7 +104,7 @@ function makeEnv(opts = {}) {
     },
   };
 
-  return { window, document, container, getWrites: () => firestoreWrites.slice(), getPool27Store: () => pool27Store };
+  return { window, document, container, getWrites: () => dbFixture.rpcCalls.slice(), getPool27Store: () => pool27Store };
 }
 
 /** Renders Players, then awaits the delegated Nba2k27PoolView section
@@ -286,7 +211,7 @@ console.log('Phase 4 — Players page is NBA 2K27 Pool only — tests');
   });
 
   // ── G. Rendering Players performs no Firestore writes ──────────────────
-  await test('G. simply rendering Players (no user action) never writes to Firestore', async () => {
+  await test('G. simply rendering Players (no user action) never write RPCs', async () => {
     const nba2k27PoolDocs = { sga: poolEntry({ position: 'PG' }) };
     const nba2kPlayersDocs = { sga: sourcePlayer({ name: 'Shai Gilgeous-Alexander', overall: 97 }) };
     const env = makeEnv({ nba2k27PoolDocs, nba2kPlayersDocs });

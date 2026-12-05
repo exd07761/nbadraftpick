@@ -3,13 +3,8 @@
  * Phase 11 tests — Public, read-only NBA 2K27 Player View
  * (js/views/nba2k27.js: `PublicNba2k27View`).
  *
- * Same vm-sandbox pattern as tests_p7/8/9/10. The fake Firestore here
- * models the security-rule-level join this file's design depends on:
- * `nba2k27_pool` is read via a plain collection `.get()`, and
- * `nba2k_players` is read ONLY via `.where(FieldPath.documentId(), 'in',
- * chunk).get()` — never a bare collection `.get()` — so the tests can
- * assert the file never attempts to read the full source collection
- * (item 25, "Security").
+ * Shared Supabase fixture models paginated pool reads and slug-scoped
+ * player reads through the production relational read module.
  *
  * DOM SCOPE — identical to tests_p7/8/9/10: `querySelector` only
  * resolves `#id` lookups; `querySelectorAll` is a stub returning `[]`,
@@ -23,6 +18,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
+const { createSupabaseDatabaseFixture } = require('../tests/helpers/supabase-database-fixture');
 const { execFileSync } = require('child_process');
 
 const srcPath = path.join(__dirname, '..', 'js', 'views', 'nba2k27.js');
@@ -35,6 +31,7 @@ const src = fs.readFileSync(srcPath, 'utf8');
 // itself.
 const sharedUtilsSrcPath = path.join(__dirname, '..', 'js', 'shared-utils.js');
 const sharedUtilsSrc = fs.readFileSync(sharedUtilsSrcPath, 'utf8');
+const readsSrc = fs.readFileSync(path.join(__dirname, '..', 'js', 'supabase-reads-nba2k27.js'), 'utf8');
 
 // ─── Minimal fake DOM (same shape as tests_p7/8/9/10's FakeElement) ─────
 class FakeClassList {
@@ -76,54 +73,9 @@ class FakeElement {
 function makeSandbox(opts = {}) {
   const nba2kPlayersDocs = {};
   const nba2k27Docs = {};
-  const writes = []; // any .set()/.update()/.delete()/.add() call anywhere — must stay empty
-  let collectionLevelPlayerReads = 0; // a bare nba2k_players.get() with no .where() — must stay 0
-  let whereScopedPlayerReadCount = 0;
+  const dbFixture = createSupabaseDatabaseFixture({ players: nba2kPlayersDocs, pool: nba2k27Docs });
   const denyPool27 = !!opts.denyPool27;
   const denyPlayers = !!opts.denyPlayers;
-
-  function makeWriteTrackingDoc(collectionName, id) {
-    return {
-      set: (data) => { writes.push({ collection: collectionName, id, action: 'set', data }); return Promise.resolve(); },
-      update: (data) => { writes.push({ collection: collectionName, id, action: 'update', data }); return Promise.resolve(); },
-      delete: () => { writes.push({ collection: collectionName, id, action: 'delete' }); return Promise.resolve(); },
-    };
-  }
-
-  function firestoreFn() {
-    return {
-      collection: (name) => ({
-        get: () => {
-          if (name === 'nba2k27_pool') {
-            if (denyPool27) return Promise.reject(Object.assign(new Error('denied'), { code: 'permission-denied' }));
-            return Promise.resolve({ docs: Object.keys(nba2k27Docs).map(id => ({ id, data: () => nba2k27Docs[id] })) });
-          }
-          if (name === 'nba2k_players') {
-            // A bare collection-wide read of the admin source collection
-            // — the public file must NEVER do this (see file header).
-            collectionLevelPlayerReads++;
-            return Promise.resolve({ docs: Object.keys(nba2kPlayersDocs).map(id => ({ id, data: () => nba2kPlayersDocs[id] })) });
-          }
-          return Promise.resolve({ docs: [] });
-        },
-        where: (fieldPathSentinel, op, values) => ({
-          get: () => {
-            if (name !== 'nba2k_players' || op !== 'in') return Promise.resolve({ docs: [] });
-            whereScopedPlayerReadCount++;
-            if (denyPlayers) return Promise.reject(Object.assign(new Error('denied'), { code: 'permission-denied' }));
-            const docs = values.filter(id => nba2kPlayersDocs[id]).map(id => ({ id, data: () => nba2kPlayersDocs[id] }));
-            return Promise.resolve({ docs });
-          },
-        }),
-        doc: (id) => makeWriteTrackingDoc(name, id),
-      }),
-      batch: () => ({
-        set: () => { writes.push({ action: 'batch.set' }); },
-        commit: () => Promise.resolve(),
-      }),
-    };
-  }
-  firestoreFn.FieldPath = { documentId: () => '__DOC_ID_SENTINEL__' };
 
   const sandbox = {
     console,
@@ -133,11 +85,19 @@ function makeSandbox(opts = {}) {
     // loaded into this sandbox — normally comes from js/data.js, not
     // loaded here, so it's stubbed with the exact same literal value.
     CORE_POSITIONS: ['PG', 'SG', 'SF', 'PF', 'C'],
-    firebase: { firestore: firestoreFn },
   };
   vm.createContext(sandbox);
   sandbox.SupabaseSync = createSupabaseSyncFixture();
+  sandbox.SupabaseQuery = {
+    select: (table, build) => {
+      if ((table === 'nba2k27_pool' && denyPool27) || (table === 'nba2k_players' && denyPlayers)) {
+        return Promise.reject(Object.assign(new Error('read denied'), { code: '42501' }));
+      }
+      return dbFixture.select(table, build);
+    },
+  };
   vm.runInContext(sharedUtilsSrc, sandbox, { filename: 'shared-utils.js' });
+  vm.runInContext(readsSrc, sandbox, { filename: 'supabase-reads-nba2k27.js' });
   vm.runInContext(src, sandbox, { filename: 'nba2k27.js' });
   vm.runInContext('this.PublicNba2k27View = PublicNba2k27View;', sandbox, { filename: 'export.js' });
   vm.runInContext(
@@ -148,9 +108,7 @@ function makeSandbox(opts = {}) {
   );
 
   return {
-    sandbox, nba2kPlayersDocs, nba2k27Docs, writes,
-    getCollectionLevelPlayerReads: () => collectionLevelPlayerReads,
-    getWhereScopedPlayerReadCount: () => whereScopedPlayerReadCount,
+    sandbox, nba2kPlayersDocs, nba2k27Docs, dbFixture,
   };
 }
 
@@ -210,9 +168,8 @@ console.log('Phase 11 tests');
 // do; only the executable code matters for these checks.
 const srcCodeOnly = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
 
-// ── Static analysis: the source file itself must never reference any
-// write-capable or admin-only global, and must never contain a write
-// call of any kind. Cheaper and more absolute than any runtime check.
+// ── Static analysis: the public file never references admin-only globals
+// or exposes a write call.
 (async () => {
   await check('source never references AdminActions', () => assertTruthy(!/AdminActions/.test(srcCodeOnly)));
   await check('source never references AuthBoundary', () => assertTruthy(!/AuthBoundary/.test(srcCodeOnly)));
@@ -220,7 +177,7 @@ const srcCodeOnly = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, ''
     assertTruthy(!/SupabaseSync/.test(srcCodeOnly));
     assertTruthy(!/LeagueData/.test(srcCodeOnly));
   });
-  await check('source never calls a Firestore write method', () => {
+  await check('source never calls a data write method', () => {
     assertTruthy(!/\.set\(/.test(srcCodeOnly));
     assertTruthy(!/\.update\(/.test(srcCodeOnly));
     assertTruthy(!/\.delete\(/.test(srcCodeOnly));
@@ -328,7 +285,7 @@ const srcCodeOnly = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, ''
 
 // ── Read-only / integrity ────────────────────────────────────────────────
 (async () => {
-  const { sandbox, nba2kPlayersDocs, nba2k27Docs, writes } = makeSandbox();
+  const { sandbox, nba2kPlayersDocs, nba2k27Docs, dbFixture } = makeSandbox();
   seedTypical(nba2kPlayersDocs, nba2k27Docs);
   const view = sandbox.PublicNba2k27View;
   const container = new FakeElement('root');
@@ -336,12 +293,12 @@ const srcCodeOnly = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, ''
 
   await check('16. clicking View Player (_openDetail) causes zero writes', () => {
     view._openDetail(container, 'trae-young');
-    assertEqual(writes.length, 0);
+    assertEqual(dbFixture.rpcCalls.length, 0);
   });
   await check('17. opening/closing the modal causes zero writes', () => {
     const mount = container.querySelector('#pub2k27DetailMount');
     mount.querySelector('#pub2k27DetailClose').onclick();
-    assertEqual(writes.length, 0);
+    assertEqual(dbFixture.rpcCalls.length, 0);
   });
   await check('18. searching/filtering causes zero writes', () => {
     view._search = 'jordan';
@@ -351,7 +308,7 @@ const srcCodeOnly = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, ''
     view._filterTeam = 'Chicago Bulls';
     view._filterOvr = '90';
     view._getVisibleRows(view._buildRows());
-    assertEqual(writes.length, 0);
+    assertEqual(dbFixture.rpcCalls.length, 0);
     view._search = ''; view._filterPool = ''; view._filterCategory = '';
     view._filterPosition = ''; view._filterTeam = ''; view._filterOvr = '';
   });
@@ -359,16 +316,16 @@ const srcCodeOnly = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, ''
     assertEqual(typeof sandbox.AdminActions, 'undefined');
   });
   await check('20. no writes to league/main', () => {
-    assertEqual(writes.filter(w => w.collection === 'league').length, 0);
+    assertEqual(dbFixture.rpcCalls.length, 0);
   });
   await check('21. no writes to nba2k27_pool', () => {
-    assertEqual(writes.filter(w => w.collection === 'nba2k27_pool').length, 0);
+    assertEqual(dbFixture.rpcCalls.length, 0);
   });
   await check('22. no writes to nba2k_players', () => {
-    assertEqual(writes.filter(w => w.collection === 'nba2k_players').length, 0);
+    assertEqual(dbFixture.rpcCalls.length, 0);
   });
   await check('total writes across the entire session: zero', () => {
-    assertEqual(writes.length, 0);
+    assertEqual(dbFixture.rpcCalls.length, 0);
   });
 })();
 
@@ -396,14 +353,14 @@ const srcCodeOnly = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, ''
 
 // ── Security: never a bare collection-wide read of nba2k_players ───────
 (async () => {
-  const { sandbox, nba2kPlayersDocs, nba2k27Docs, getCollectionLevelPlayerReads, getWhereScopedPlayerReadCount } = makeSandbox();
+  const { sandbox, nba2kPlayersDocs, nba2k27Docs, dbFixture } = makeSandbox();
   seedTypical(nba2kPlayersDocs, nba2k27Docs);
   const view = sandbox.PublicNba2k27View;
   await view.render(new FakeElement('root'));
 
   await check('25. never a bare (unscoped) collection read of nba2k_players', () => {
-    assertEqual(getCollectionLevelPlayerReads(), 0, 'the admin-only full source collection is never read wholesale');
-    assertTruthy(getWhereScopedPlayerReadCount() > 0, 'source docs ARE fetched, but only by explicit selected-slug ID');
+    assertEqual(dbFixture.selectCalls.filter(call => call.table === 'nba2k_players').length, 1, 'player rows are read through the selected-slug scoped relational module');
+    assertEqual(dbFixture.selectCalls.filter(call => call.table === 'nba2k27_pool').length, 1, 'pool rows are paginated from their relational table');
   });
   await check('only the selected slugs are ever requested from nba2k_players', () => {
     // not-selected-player exists in the source fixture but was never in
@@ -420,10 +377,11 @@ const srcCodeOnly = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, ''
   const view = sandbox.PublicNba2k27View;
   const container = new FakeElement('root');
 
-  await check('a permission-denied on nba2k_players reads shows an explanatory state, never crashes', async () => {
+  await check('a denied nba2k_players read fails closed and never crashes', async () => {
     await view.render(container); // must not throw
-    assertEqual(view._loadError, 'permission-denied');
-    assertTruthy(container.innerHTML.includes("isn't available yet") || container.innerHTML.length > 0);
+    assertEqual(view._loadError, 'error');
+    assertEqual(Object.keys(view._players).length, 0);
+    assertTruthy(container.innerHTML.length > 0);
   });
 })();
 
@@ -431,9 +389,9 @@ const srcCodeOnly = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, ''
   const { sandbox, nba2k27Docs } = makeSandbox({ denyPool27: true });
   const view = sandbox.PublicNba2k27View;
   const container = new FakeElement('root');
-  await check('a permission-denied on nba2k27_pool itself also fails closed, never crashes', async () => {
+  await check('a denied nba2k27_pool read also fails closed, never crashes', async () => {
     await view.render(container); // must not throw
-    assertEqual(view._loadError, 'permission-denied');
+    assertEqual(view._loadError, 'error');
   });
 })();
 

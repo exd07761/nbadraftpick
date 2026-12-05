@@ -4,7 +4,7 @@
  *
  * These load the real nba2k-database.js source in a vm sandbox (same
  * pattern as tests_f6/f6_test.js for data.js) with a minimal fake DOM and
- * an in-memory fake Firestore, so the actual add/remove/idempotency/
+ * an in-memory Supabase fixture, so the actual add/remove/idempotency/
  * pool-derivation logic runs unmodified — not a reimplementation of it.
  *
  * What is NOT exercised here (needs a real browser): CSS, layout, click
@@ -19,6 +19,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
+const { createSupabaseDatabaseFixture } = require('../tests/helpers/supabase-database-fixture');
 
 const srcPath = path.join(__dirname, '..', 'js', 'admin', 'nba2k-database.js');
 const src = fs.readFileSync(srcPath, 'utf8');
@@ -73,8 +74,9 @@ class FakeElement {
 }
 
 function makeSandbox() {
-  const firestoreWrites = []; // { collection, id, action: 'set'|'delete', data }
-  const nba2k27Docs = {};     // in-memory nba2k27_pool
+  const nba2k27Docs = {};     // in-memory public.nba2k27_pool
+  const nba2kPlayersDocs = {}; // relational source rows
+  const dbFixture = createSupabaseDatabaseFixture({ players: nba2kPlayersDocs, pool: nba2k27Docs });
   const leagueMainWrites = []; // must stay empty for every Phase 7 scenario
 
   const addPlayerCalls = [];
@@ -90,41 +92,7 @@ function makeSandbox() {
     AdminActions: {
       addPlayer: (...args) => { addPlayerCalls.push(args); return { id: 'pl_fake' }; },
     },
-    firebase: {
-      firestore: () => ({
-        collection: (name) => ({
-          get: () => {
-            if (name === 'nba2k_players') {
-              return Promise.resolve({ docs: [] }); // players injected directly per-test below
-            }
-            if (name === 'nba2k27_pool') {
-              return Promise.resolve({
-                docs: Object.keys(nba2k27Docs).map(id => ({ id, data: () => nba2k27Docs[id] })),
-              });
-            }
-            if (name === 'league') {
-              leagueMainWrites.push({ read: true });
-              return Promise.resolve({ docs: [] });
-            }
-            return Promise.resolve({ docs: [] });
-          },
-          doc: (id) => ({
-            set: (data) => {
-              if (name === 'league') leagueMainWrites.push({ id, data });
-              nba2k27Docs[id] = data;
-              firestoreWrites.push({ collection: name, id, action: 'set', data });
-              return Promise.resolve();
-            },
-            delete: () => {
-              if (name === 'league') leagueMainWrites.push({ id, action: 'delete' });
-              delete nba2k27Docs[id];
-              firestoreWrites.push({ collection: name, id, action: 'delete' });
-              return Promise.resolve();
-            },
-          }),
-        }),
-      }),
-    },
+    SupabaseQuery: dbFixture,
   };
   vm.createContext(sandbox);
   sandbox.SupabaseSync = createSupabaseSyncFixture();
@@ -135,7 +103,7 @@ function makeSandbox() {
     sandbox,
     { filename: 'export.js' }
   );
-  return { sandbox, firestoreWrites, nba2k27Docs, leagueMainWrites, addPlayerCalls };
+  return { sandbox, dbFixture, nba2kPlayersDocs, nba2k27Docs, leagueMainWrites, addPlayerCalls };
 }
 
 let pass = 0, fail = 0;
@@ -195,8 +163,9 @@ console.log('Phase 7 tests');
 
 // ── Full add flow via the real detail-view render + click handlers ─────
 (async () => {
-  const { sandbox, nba2k27Docs, leagueMainWrites, addPlayerCalls } = makeSandbox();
+  const { sandbox, dbFixture, nba2kPlayersDocs, nba2k27Docs, leagueMainWrites, addPlayerCalls } = makeSandbox();
   const view = sandbox.Nba2kDatabaseView;
+  nba2kPlayersDocs['trae-young'] = { name: 'Trae Young', team: 'Atlanta Hawks', teamType: 'curr', overall: 89, positions: ['PG', 'SG'] };
   view._players = [
     { id: 'trae-young', name: 'Trae Young', teamType: 'curr', overall: 89, positions: ['PG', 'SG'] },
   ];
@@ -235,6 +204,7 @@ console.log('Phase 7 tests');
   await check('add writes exactly one nba2k27_pool doc, keyed by slug', () => {
     assertEqual(Object.keys(nba2k27Docs).length, 1, 'one doc written');
     assertTruthy(nba2k27Docs['trae-young'], 'doc id is the nba2k slug');
+    assertEqual(JSON.stringify(dbFixture.rpcCalls[0]), JSON.stringify({ name: 'add_nba2k27_pool_player', args: { p_slug: 'trae-young' } }), 'authorized RPC name and arguments');
   });
   await check('written pool matches teamType derivation (curr -> green)', () => {
     assertEqual(nba2k27Docs['trae-young'].pool, 'green');
@@ -291,10 +261,11 @@ console.log('Phase 7 tests');
 
 // ── Pool re-check at write time (not the value captured when opened) ───
 (async () => {
-  const { sandbox, nba2k27Docs } = makeSandbox();
+  const { sandbox, nba2kPlayersDocs, nba2k27Docs } = makeSandbox();
   const view = sandbox.Nba2kDatabaseView;
   // Player starts as 'curr' (green) when the card opens...
   const player = { id: 'swingman', name: 'Swing Man', teamType: 'curr', overall: 75, positions: ['SF'] };
+  nba2kPlayersDocs.swingman = { name: player.name, team: 'Team', teamType: 'curr', overall: 75, positions: ['SF'] };
   view._players = [player];
   view._pool27 = {};
   view._openDetail = () => {};
@@ -311,6 +282,7 @@ console.log('Phase 7 tests');
   // confirm button — e.g. corrected via Phase 6 import tooling in
   // another tab.
   view._players[0] = { ...player, teamType: 'class' };
+  nba2kPlayersDocs.swingman.teamType = 'class';
 
   await detailMount.querySelector('#nba2k27ConfirmAddBtn').onclick();
   await tick();

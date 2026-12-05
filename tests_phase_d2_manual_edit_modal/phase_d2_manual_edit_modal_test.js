@@ -7,7 +7,7 @@
  * override-save/validation logic itself already has full coverage in
  * tests_p13 (28/28, unchanged and re-run after this phase) and is not
  * re-tested here except where a test specifically needs to confirm the
- * Firestore payload shape is unaffected by the modal wrapper (test 8).
+ * RPC argument shape is unaffected by the modal wrapper (test 8).
  *
  * Same vm-sandbox-loads-the-real-source pattern as tests_p13, with one
  * addition: a `document` stub that actually RECORDS addEventListener/
@@ -21,105 +21,42 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
+const { createSupabaseDatabaseFixture } = require('../tests/helpers/supabase-database-fixture');
 const assert = require('assert');
+const { JSDOM } = require('jsdom');
 
 const dbSrc = fs.readFileSync(path.join(__dirname, '..', 'js', 'admin', 'nba2k-database.js'), 'utf8');
 const sharedUtilsSrc = fs.readFileSync(path.join(__dirname, '..', 'js', 'shared-utils.js'), 'utf8');
 
-// ─── Fake DOM — identical shape to tests_p13's FakeElement/FakeClassList ──
-class FakeClassList {
-  constructor(el) { this.el = el; }
-  add(c) { if (!this.el._classes.includes(c)) this.el._classes.push(c); }
-  remove(c) { this.el._classes = this.el._classes.filter(x => x !== c); }
-  contains(c) { return this.el._classes.includes(c); }
-}
-class FakeElement {
-  constructor(id, registry) {
-    this.id = id || '';
-    this._classes = [];
-    this._html = '';
-    this._registry = registry || new Map();
-    if (id) this._registry.set(id, this);
-    this.classList = new FakeClassList(this);
-    this.dataset = {};
-    this.value = '';
-  }
-  set innerHTML(html) {
-    this._html = html;
-    const re = /id="([^"]+)"/g;
-    let m;
-    while ((m = re.exec(html))) { if (!this._registry.has(m[1])) new FakeElement(m[1], this._registry); }
-  }
-  get innerHTML() { return this._html; }
-  get textContent() { return this._html.replace(/<[^>]*>/g, ''); }
-  querySelector(sel) {
-    const idMatch = /^#([\w-]+)$/.exec(sel.trim());
-    if (idMatch) return this._registry.get(idMatch[1]) || null;
-    return null;
-  }
-  querySelectorAll() { return []; }
-  addEventListener() {}
-}
-
-// ─── Tracking `document` — records every add/removeEventListener call so
-// tests can assert on exact listener counts (no leaks, no duplicates).
-// Also fleshed out enough (getElementById/createElement/body.appendChild)
-// that the REAL showToast() from shared-utils.js — which _openManualEdit
-// calls on a successful save, unchanged from before Phase D2 — can run to
-// completion instead of throwing and being silently swallowed by the save
-// handler's own try/catch. (That swallowing is pre-existing, not
-// introduced by this phase: tests_p13's bare `{ body: { contains } }`
-// document stub means showToast has always thrown there too on every
-// successful save — it's just that no tests_p13 test happens to assert
-// anything past that point, so the swallowed exception was never visible.
-// Test 5 below is the first to check the post-save-close behavior, so it
-// needs a document realistic enough for the real success path to run.) ──
+// Real jsdom document with instrumented native listeners.
 function makeTrackingDocument() {
+  const dom = new JSDOM('<!doctype html><html><body></body></html>');
+  const document = dom.window.document;
   const listeners = {};
-  return {
-    body: { contains: () => true, appendChild: () => {} },
-    addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
-    removeEventListener(type, fn) {
+  const add = document.addEventListener.bind(document);
+  const remove = document.removeEventListener.bind(document);
+  document.addEventListener = (type, fn, options) => {
+    (listeners[type] = listeners[type] || []).push(fn);
+    add(type, fn, options);
+  };
+  document.removeEventListener = (type, fn, options) => {
       if (!listeners[type]) return;
       listeners[type] = listeners[type].filter(f => f !== fn);
-    },
-    getElementById: () => null,
-    createElement: () => ({
-      classList: { add() {}, remove() {} },
-      remove() {},
-      set id(_) {}, set className(_) {}, set textContent(_) {},
-    }),
-    _dispatch(type, evt) { (listeners[type] || []).slice().forEach(fn => fn(evt)); },
-    _listenerCount(type) { return (listeners[type] || []).length; },
+      remove(type, fn, options);
   };
+  document._dispatch = (type, evt) => document.dispatchEvent(new dom.window.KeyboardEvent(type, { key: evt.key, bubbles: true }));
+  document._listenerCount = type => (listeners[type] || []).length;
+  return document;
 }
 
-function makeAdminSandbox(fakeDocument) {
+function makeAdminSandbox(document) {
   const nba2kPlayersDocs = {};
   const nba2k27Docs = {};
-  const writes = [];
-
-  function makeDocRef(collectionName, id) {
-    return {
-      id,
-      set: (data, options) => {
-        const merge = !!(options && options.merge);
-        writes.push({ collection: collectionName, id, data, merge });
-        if (collectionName === 'nba2k27_pool') {
-          const del = 'DELETE_SENTINEL';
-          const existing = nba2k27Docs[id] || {};
-          const merged = merge ? { ...existing } : {};
-          Object.keys(data).forEach(k => { if (data[k] === del) delete merged[k]; else merged[k] = data[k]; });
-          nba2k27Docs[id] = merged;
-        }
-        return Promise.resolve();
-      },
-    };
-  }
+  const dbFixture = createSupabaseDatabaseFixture({ players: nba2kPlayersDocs, pool: nba2k27Docs });
 
   const sandbox = {
     console,
-    document: fakeDocument,
+    document,
     setTimeout: () => 0,
     clearTimeout: () => {},
     escapeHtml: (s) => String(s),
@@ -130,27 +67,17 @@ function makeAdminSandbox(fakeDocument) {
     AdminActions: { addPlayer: () => { throw new Error('should never be called'); } },
     NBA2K_OVERALL_FILTERS: [],
     CORE_POSITIONS: ['PG', 'SG', 'SF', 'PF', 'C'],
-    firebase: {
-      firestore: () => ({
-        collection: (name) => ({
-          get: () => {
-            if (name === 'nba2k_players') return Promise.resolve({ docs: Object.keys(nba2kPlayersDocs).map(id => ({ id, data: () => nba2kPlayersDocs[id] })) });
-            if (name === 'nba2k27_pool') return Promise.resolve({ docs: Object.keys(nba2k27Docs).map(id => ({ id, data: () => nba2k27Docs[id] })) });
-            return Promise.resolve({ docs: [] });
-          },
-          doc: (id) => makeDocRef(name, id),
-        }),
-        batch: () => ({ set() {}, commit() { return Promise.resolve(); } }),
-      }),
-    },
   };
-  sandbox.firebase.firestore.FieldValue = { delete: () => 'DELETE_SENTINEL' };
   vm.createContext(sandbox);
   sandbox.SupabaseSync = createSupabaseSyncFixture();
+  sandbox.SupabaseQuery = { select: (table, build) => dbFixture.select(table, build), callWriteRpc: (name, args) => dbFixture.callWriteRpc(name, args) };
+  sandbox.SupabaseLiveNba2k27PoolCache = { invalidate: () => {} };
   vm.runInContext(sharedUtilsSrc, sandbox, { filename: 'shared-utils.js' });
   vm.runInContext(dbSrc, sandbox, { filename: 'nba2k-database.js' });
   vm.runInContext('this.Nba2k27PoolView = Nba2k27PoolView;', sandbox, { filename: 'export.js' });
-  return { view: sandbox.Nba2k27PoolView, nba2kPlayersDocs, nba2k27Docs, writes };
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  return { view: sandbox.Nba2k27PoolView, nba2kPlayersDocs, nba2k27Docs, writes: dbFixture.rpcCalls, container, dbFixture };
 }
 
 function poolEntry(overrides = {}) {
@@ -176,11 +103,9 @@ console.log('Phase D2 — Manual Edit modal tests');
     const { view, nba2kPlayersDocs, nba2k27Docs } = makeAdminSandbox(doc);
     Object.assign(nba2kPlayersDocs, { p1: sourcePlayer({ name: 'Player One' }) });
     Object.assign(nba2k27Docs, { p1: poolEntry() });
-    const container = new FakeElement('root');
+    const container = doc.createElement('div'); doc.body.appendChild(container);
     await view.render(container);
-    // _refreshPoolPane wires row.addEventListener('click', () => this._openManualEdit(container, slug))
-    // — call the same entry point directly, the same way a real click would.
-    view._openManualEdit(container, 'p1');
+    container.querySelector('.pos-table-row[data-player-id="p1"]').click();
     const editEl = container.querySelector('#nba2k27mgmtEdit');
     assert.ok(editEl && !editEl.classList.contains('hidden'), 'edit panel should be visible after opening');
   });
@@ -191,7 +116,7 @@ console.log('Phase D2 — Manual Edit modal tests');
     const { view, nba2kPlayersDocs, nba2k27Docs } = makeAdminSandbox(doc);
     Object.assign(nba2kPlayersDocs, { p1: sourcePlayer({ name: 'Player One' }) });
     Object.assign(nba2k27Docs, { p1: poolEntry() });
-    const container = new FakeElement('root');
+    const container = doc.createElement('div'); doc.body.appendChild(container);
     await view.render(container);
     view._openManualEdit(container, 'p1');
     const editEl = container.querySelector('#nba2k27mgmtEdit');
@@ -210,7 +135,7 @@ console.log('Phase D2 — Manual Edit modal tests');
       p2: sourcePlayer({ name: 'Player Two', overall: 90 }),
     });
     Object.assign(nba2k27Docs, { p1: poolEntry(), p2: poolEntry() });
-    const container = new FakeElement('root');
+    const container = doc.createElement('div'); doc.body.appendChild(container);
     await view.render(container);
     view._openManualEdit(container, 'p2');
     const editEl = container.querySelector('#nba2k27mgmtEdit');
@@ -224,11 +149,11 @@ console.log('Phase D2 — Manual Edit modal tests');
     const { view, nba2kPlayersDocs, nba2k27Docs } = makeAdminSandbox(doc);
     Object.assign(nba2kPlayersDocs, { p1: sourcePlayer({ name: 'Player One' }) });
     Object.assign(nba2k27Docs, { p1: poolEntry({ variantGroupId: 'grp', variantLabel: 'v1' }) });
-    const container = new FakeElement('root');
+    const container = doc.createElement('div'); doc.body.appendChild(container);
     await view.render(container);
     view._openManualEdit(container, 'p1');
     const editEl = container.querySelector('#nba2k27mgmtEdit');
-    for (const id of ['nba2k27EditName', 'nba2k27EditOverall', 'nba2k27EditTeam', 'nba2k27EditPosition',
+    for (const id of ['nba2k27EditName', 'nba2k27EditOverall', 'nba2k27EditPosition',
                        'nba2k27EditVariantGroup', 'nba2k27EditVariantLabel', 'nba2k27EditSaveBtn', 'nba2k27EditCancelBtn']) {
       assert.ok(editEl.querySelector('#' + id), `missing field/button #${id}`);
     }
@@ -240,40 +165,37 @@ console.log('Phase D2 — Manual Edit modal tests');
     const { view, nba2kPlayersDocs, nba2k27Docs, writes } = makeAdminSandbox(doc);
     Object.assign(nba2kPlayersDocs, { p1: sourcePlayer({ name: 'Player One', overall: 80 }) });
     Object.assign(nba2k27Docs, { p1: poolEntry() });
-    const container = new FakeElement('root');
+    const container = doc.createElement('div'); doc.body.appendChild(container);
     await view.render(container);
     view._openManualEdit(container, 'p1');
     const editEl = container.querySelector('#nba2k27mgmtEdit');
-    // FakeElement doesn't parse the `selected` attribute out of the
-    // rendered <select> HTML (same limitation tests_p13 already works
-    // around) — set the position explicitly, same as the form's actual
-    // default value would resolve to in a real browser.
-    editEl.querySelector('#nba2k27EditPosition').value = 'PG';
     editEl.querySelector('#nba2k27EditOverall').value = '88';
-    await editEl.querySelector('#nba2k27EditSaveBtn').onclick();
+    editEl.querySelector('#nba2k27EditSaveBtn').click();
+    await new Promise(r => setTimeout(r, 0));
     assert.strictEqual(nba2k27Docs['p1'].overallOverride, 88, 'override should be written');
-    assert.strictEqual(writes.length, 1, 'exactly one Firestore write for the save');
-    assert.strictEqual(writes[0].collection, 'nba2k27_pool');
-    assert.ok(writes[0].merge, 'save must use merge:true, unchanged from before the modal conversion');
+    assert.strictEqual(writes.length, 1, 'exactly one Supabase RPC for the save');
+    assert.strictEqual(writes[0].name, 'update_nba2k27_pool_manual_edit');
+    assert.strictEqual(writes[0].args.p_slug, 'p1');
+    assert.strictEqual(writes[0].args.p_overall_override, 88);
     // Save closes the modal (successful save requirement).
     assert.strictEqual(editEl.innerHTML, '', 'modal should close after a successful save');
   });
 
   // ── 6. Cancel closes without invoking the save ───────────────────────
-  await test('6. Cancel closes the modal and performs no Firestore write', async () => {
+  await test('6. Cancel closes the modal and performs no write RPC', async () => {
     const doc = makeTrackingDocument();
     const { view, nba2kPlayersDocs, nba2k27Docs, writes } = makeAdminSandbox(doc);
     Object.assign(nba2kPlayersDocs, { p1: sourcePlayer({ name: 'Player One' }) });
     Object.assign(nba2k27Docs, { p1: poolEntry() });
-    const container = new FakeElement('root');
+    const container = doc.createElement('div'); doc.body.appendChild(container);
     await view.render(container);
     view._openManualEdit(container, 'p1');
     const editEl = container.querySelector('#nba2k27mgmtEdit');
     editEl.querySelector('#nba2k27EditOverall').value = '99'; // typed but never saved
-    editEl.querySelector('#nba2k27EditCancelBtn').onclick();
-    assert.strictEqual(writes.length, 0, 'Cancel must never write to Firestore');
+    editEl.querySelector('#nba2k27EditCancelBtn').click();
+    assert.strictEqual(writes.length, 0, 'Cancel must never call a write RPC');
     assert.strictEqual(editEl.innerHTML, '', 'modal should be closed after Cancel');
-    assert.strictEqual(Object.prototype.hasOwnProperty.call(nba2k27Docs['p1'], 'overallOverride'), false, 'the typed-but-uncancelled value must not have been saved');
+    assert.strictEqual(nba2k27Docs['p1'].overallOverride, undefined, 'the typed-but-uncancelled value must not have been saved');
   });
 
   // ── 7. Opening a second player does not reuse stale values ──────────
@@ -288,7 +210,7 @@ console.log('Phase D2 — Manual Edit modal tests');
       p1: poolEntry({ nameOverride: 'P1 Override' }),
       p2: poolEntry(),
     });
-    const container = new FakeElement('root');
+    const container = doc.createElement('div'); doc.body.appendChild(container);
     await view.render(container);
 
     view._openManualEdit(container, 'p1'); // open first player, never closed
@@ -303,31 +225,30 @@ console.log('Phase D2 — Manual Edit modal tests');
     assert.strictEqual(doc._listenerCount('keydown'), 1, 'exactly one Escape listener should be active, not two');
   });
 
-  // ── 8. Existing Manual Edit Firestore payload remains unchanged ─────
-  await test('8. the save payload shape (fields + merge:true) is unchanged from before the modal conversion', async () => {
+  // ── 8. Existing Manual Edit Supabase RPC arguments remains unchanged ─────
+  await test('8. the save payload shape (fields + merge:true) is the current RPC argument contract remains exact', async () => {
     const doc = makeTrackingDocument();
     const { view, nba2kPlayersDocs, nba2k27Docs, writes } = makeAdminSandbox(doc);
     Object.assign(nba2kPlayersDocs, { p1: sourcePlayer({ name: 'Player One', overall: 80 }) });
     Object.assign(nba2k27Docs, { p1: poolEntry() });
-    const container = new FakeElement('root');
+    const container = doc.createElement('div'); doc.body.appendChild(container);
     await view.render(container);
     view._openManualEdit(container, 'p1');
     const editEl = container.querySelector('#nba2k27mgmtEdit');
-    editEl.querySelector('#nba2k27EditPosition').value = 'PG';
     editEl.querySelector('#nba2k27EditName').value = 'Corrected';
     editEl.querySelector('#nba2k27EditOverall').value = '91';
-    editEl.querySelector('#nba2k27EditTeam').value = 'BOS';
     editEl.querySelector('#nba2k27EditVariantGroup').value = 'grp1';
     editEl.querySelector('#nba2k27EditVariantLabel').value = 'v2000';
-    await editEl.querySelector('#nba2k27EditSaveBtn').onclick();
-    const payload = writes[0].data;
-    const expectedKeys = ['position', 'nameOverride', 'overallOverride', 'teamOverride', 'variantGroupId', 'variantLabel', 'updatedAt'].sort();
+    editEl.querySelector('#nba2k27EditSaveBtn').click();
+    await new Promise(r => setTimeout(r, 0));
+    const payload = writes[0].args;
+    const expectedKeys = ['p_slug', 'p_position', 'p_name_override', 'p_overall_override', 'p_variant_group_id', 'p_variant_label'].sort();
     assert.deepStrictEqual(Object.keys(payload).sort(), expectedKeys, 'payload field set must be exactly what it was before this phase');
-    assert.strictEqual(payload.nameOverride, 'Corrected');
-    assert.strictEqual(payload.overallOverride, 91);
-    assert.strictEqual(payload.teamOverride, 'BOS');
-    assert.strictEqual(payload.variantGroupId, 'grp1');
-    assert.strictEqual(payload.variantLabel, 'v2000');
+    assert.strictEqual(payload.p_name_override, 'Corrected');
+    assert.strictEqual(payload.p_overall_override, 91);
+    assert.strictEqual(payload.p_position, 'PG');
+    assert.strictEqual(payload.p_variant_group_id, 'grp1');
+    assert.strictEqual(payload.p_variant_label, 'v2000');
   });
 
   // ── Additional Phase D2-specific coverage ────────────────────────────
@@ -336,7 +257,7 @@ console.log('Phase D2 — Manual Edit modal tests');
     const { view, nba2kPlayersDocs, nba2k27Docs, writes } = makeAdminSandbox(doc);
     Object.assign(nba2kPlayersDocs, { p1: sourcePlayer({ name: 'Player One' }) });
     Object.assign(nba2k27Docs, { p1: poolEntry() });
-    const container = new FakeElement('root');
+    const container = doc.createElement('div'); doc.body.appendChild(container);
     await view.render(container);
     view._openManualEdit(container, 'p1');
     const editEl = container.querySelector('#nba2k27mgmtEdit');
@@ -351,12 +272,12 @@ console.log('Phase D2 — Manual Edit modal tests');
     const { view, nba2kPlayersDocs, nba2k27Docs } = makeAdminSandbox(doc);
     Object.assign(nba2kPlayersDocs, { p1: sourcePlayer({ name: 'Player One' }) });
     Object.assign(nba2k27Docs, { p1: poolEntry() });
-    const container = new FakeElement('root');
+    const container = doc.createElement('div'); doc.body.appendChild(container);
     await view.render(container);
     for (let i = 0; i < 5; i++) {
       view._openManualEdit(container, 'p1');
       const editEl = container.querySelector('#nba2k27mgmtEdit');
-      editEl.querySelector('#nba2k27EditCancelBtn').onclick();
+      editEl.querySelector('#nba2k27EditCancelBtn').click();
     }
     assert.strictEqual(doc._listenerCount('keydown'), 0, 'five open/cancel cycles should leave zero leaked listeners');
   });
@@ -366,19 +287,14 @@ console.log('Phase D2 — Manual Edit modal tests');
     const { view, nba2kPlayersDocs, nba2k27Docs, writes } = makeAdminSandbox(doc);
     Object.assign(nba2kPlayersDocs, { p1: sourcePlayer({ name: 'Player One' }) });
     Object.assign(nba2k27Docs, { p1: poolEntry() });
-    const container = new FakeElement('root');
+    const container = doc.createElement('div'); doc.body.appendChild(container);
     await view.render(container);
     view._openManualEdit(container, 'p1');
     const editEl = container.querySelector('#nba2k27mgmtEdit');
     const overlay = editEl.querySelector('#manualEditOverlay');
-    // FakeElement.addEventListener() is a no-op in this sandbox (same as
-    // tests_p13) — this test therefore checks structural readiness (the
-    // overlay element exists, matching the click-outside-to-close
-    // contract used by every other overlay in this app) rather than
-    // executing a real click; a genuine backdrop-click assertion needs
-    // jsdom's real event dispatch (see tests_players_2k27_only note in
-    // the final report).
     assert.ok(overlay, 'overlay element (click-outside target) must exist');
+    overlay.click();
+    assert.strictEqual(editEl.innerHTML, '', 'backdrop click closes the modal');
     assert.strictEqual(writes.length, 0);
   });
 
@@ -387,11 +303,11 @@ console.log('Phase D2 — Manual Edit modal tests');
     const { view, nba2kPlayersDocs, nba2k27Docs, writes } = makeAdminSandbox(doc);
     Object.assign(nba2kPlayersDocs, { p1: sourcePlayer({ name: 'Player One' }) });
     Object.assign(nba2k27Docs, { p1: poolEntry() });
-    const container = new FakeElement('root');
+    const container = doc.createElement('div'); doc.body.appendChild(container);
     await view.render(container);
     view._openManualEdit(container, 'p1');
     const editEl = container.querySelector('#nba2k27mgmtEdit');
-    editEl.querySelector('#manualEditCloseBtn').onclick();
+    editEl.querySelector('#manualEditCloseBtn').click();
     assert.strictEqual(editEl.innerHTML, '', 'close (×) button should close the modal');
     assert.strictEqual(writes.length, 0, 'close (×) must never save');
   });

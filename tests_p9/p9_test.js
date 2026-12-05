@@ -6,7 +6,7 @@
  *
  * Same pattern as tests_p8/p8_test.js: load the real nba2k-database.js
  * source in a vm sandbox with a minimal fake DOM and an in-memory fake
- * Firestore that records every write, so the actual classification/
+ * Supabase that records every write, so the actual classification/
  * counting/read-only logic runs unmodified.
  *
  * DOM SCOPE — identical to tests_p8: `querySelector` only resolves
@@ -24,6 +24,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
+const { createSupabaseDatabaseFixture } = require('../tests/helpers/supabase-database-fixture');
 
 const srcPath = path.join(__dirname, '..', 'js', 'admin', 'nba2k-database.js');
 const src = fs.readFileSync(srcPath, 'utf8');
@@ -75,10 +76,11 @@ class FakeElement {
 }
 
 function makeSandbox() {
-  const firestoreWrites = [];  // { collection, id, action: 'set'|'delete' }
+  const rpcWrites = []; // validation must remain read-only
   const nba2kPlayersDocs = {};
   const nba2k27Docs = {};
   const leagueMainWrites = [];
+  const dbFixture = createSupabaseDatabaseFixture({ players: nba2kPlayersDocs, pool: nba2k27Docs });
   const addPlayerCalls = [];
 
   const sandbox = {
@@ -96,40 +98,7 @@ function makeSandbox() {
     AdminActions: {
       addPlayer: (...args) => { addPlayerCalls.push(args); return { id: 'pl_fake' }; },
     },
-    firebase: {
-      firestore: () => ({
-        collection: (name) => ({
-          get: () => {
-            if (name === 'nba2k_players') {
-              return Promise.resolve({ docs: Object.keys(nba2kPlayersDocs).map(id => ({ id, data: () => nba2kPlayersDocs[id] })) });
-            }
-            if (name === 'nba2k27_pool') {
-              return Promise.resolve({ docs: Object.keys(nba2k27Docs).map(id => ({ id, data: () => nba2k27Docs[id] })) });
-            }
-            return Promise.resolve({ docs: [] });
-          },
-          doc: (id) => ({
-            set: (data) => {
-              if (name === 'league') leagueMainWrites.push({ id, action: 'set', data });
-              if (name === 'nba2k27_pool') nba2k27Docs[id] = data;
-              firestoreWrites.push({ collection: name, id, action: 'set', data });
-              return Promise.resolve();
-            },
-            update: (data) => {
-              if (name === 'league') leagueMainWrites.push({ id, action: 'update', data });
-              firestoreWrites.push({ collection: name, id, action: 'update', data });
-              return Promise.resolve();
-            },
-            delete: () => {
-              if (name === 'league') leagueMainWrites.push({ id, action: 'delete' });
-              if (name === 'nba2k27_pool') delete nba2k27Docs[id];
-              firestoreWrites.push({ collection: name, id, action: 'delete' });
-              return Promise.resolve();
-            },
-          }),
-        }),
-      }),
-    },
+    SupabaseQuery: dbFixture,
   };
   vm.createContext(sandbox);
   sandbox.SupabaseSync = createSupabaseSyncFixture();
@@ -142,7 +111,7 @@ function makeSandbox() {
     sandbox,
     { filename: 'export.js' }
   );
-  return { sandbox, firestoreWrites, nba2kPlayersDocs, nba2k27Docs, leagueMainWrites, addPlayerCalls };
+  return { sandbox, rpcWrites, dbFixture, nba2kPlayersDocs, nba2k27Docs, leagueMainWrites, addPlayerCalls };
 }
 
 let pass = 0, fail = 0;
@@ -407,7 +376,7 @@ console.log('Phase 9 tests');
 
 // ── Read-only guarantee ──────────────────────────────────────────────────
 (async () => {
-  const { sandbox, nba2kPlayersDocs, nba2k27Docs, firestoreWrites, leagueMainWrites, addPlayerCalls } = makeSandbox();
+  const { sandbox, dbFixture, nba2kPlayersDocs, nba2k27Docs, leagueMainWrites, addPlayerCalls } = makeSandbox();
   Object.assign(nba2kPlayersDocs, {
     'a': basePlayer({ teamType: 'curr' }),
     'b': basePlayer({ teamType: 'class', positions: [] }), // has an issue
@@ -421,18 +390,18 @@ console.log('Phase 9 tests');
   const container = new FakeElement('root');
   await view.render(container);
 
-  await check('17. clicking Validate performs zero Firestore writes', () => {
+  await check('17. clicking Validate performs zero Supabase writes', () => {
     container.querySelector('#nba2k27ValidateBtn').onclick();
-    assertEqual(firestoreWrites.length, 0);
+    assertEqual(dbFixture.rpcCalls.length, 0);
   });
 
-  await check('17b. viewing/filtering issues performs zero Firestore writes', () => {
+  await check('17b. viewing/filtering issues performs zero Supabase writes', () => {
     view._issueFilter = 'positionIssue';
     view._refreshIssueList(container);
     view._issueFilter = 'orphaned';
     view._refreshIssueList(container);
     view._issueFilter = '';
-    assertEqual(firestoreWrites.length, 0);
+    assertEqual(dbFixture.rpcCalls.length, 0);
   });
 
   await check('18. league/main writes remain zero throughout validation', () => {
@@ -454,7 +423,7 @@ console.log('Phase 9 tests');
 
 // ── Regression: Phase 6 / 7 / 8 still intact ────────────────────────────
 (async () => {
-  const { sandbox, nba2kPlayersDocs, nba2k27Docs, firestoreWrites } = makeSandbox();
+  const { sandbox, dbFixture, nba2kPlayersDocs, nba2k27Docs } = makeSandbox();
 
   await check('19. Phase 6 regression — position whitelist/normalization unchanged', () => {
     assertEqual(JSON.stringify(sandbox.NBA2K_VALID_POSITIONS), JSON.stringify(['PG', 'SG', 'SF', 'PF', 'C']));
@@ -465,13 +434,13 @@ console.log('Phase 9 tests');
     Object.assign(nba2kPlayersDocs, { 'trae-young': basePlayer({ name: 'Trae Young', teamType: 'curr' }) });
     const view = sandbox.Nba2kDatabaseView;
     await view._ensureLoaded();
-    await sandbox.firebase.firestore().collection('nba2k27_pool').doc('trae-young').set({ nba2kRef: 'trae-young', pool: 'green' });
+    nba2k27Docs['trae-young'] = { nba2kRef: 'trae-young', pool: 'green' };
     view._pool27['trae-young'] = { nba2kRef: 'trae-young', pool: 'green' };
     assertTruthy(view._pool27['trae-young']);
-    await sandbox.firebase.firestore().collection('nba2k27_pool').doc('trae-young').delete();
+    delete nba2k27Docs['trae-young'];
     delete view._pool27['trae-young'];
     assertTruthy(!view._pool27['trae-young']);
-    assertTruthy(firestoreWrites.every(w => w.collection === 'nba2k27_pool'));
+    assertEqual(dbFixture.rpcCalls.length, 0, 'validation performs reads but no RPC writes');
   });
 
   await check('21. Phase 8 regression — management page still loads/filters/sorts/removes', async () => {
