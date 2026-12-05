@@ -7,22 +7,18 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
 const assert = require('assert');
 const src = fs.readFileSync(path.join(__dirname, '..', 'js', 'data.js'), 'utf8');
 
 function makeSandbox(seasonData) {
-  const doc = { exists: true, data: () => seasonData, metadata: { hasPendingWrites: false } };
-  const sandbox = { console, firebase: { firestore: () => ({
-    collection: () => ({ doc: () => ({
-      onSnapshot: (onNext) => { onNext(doc); return () => {}; },
-      set: () => Promise.resolve(),
-    }) }),
-    enablePersistence: () => Promise.resolve(),
-  }) } };
+  const sandbox = { console };
   vm.createContext(sandbox);
+  sandbox.SupabaseSync = createSupabaseSyncFixture();
   vm.runInContext(src, sandbox, { filename: 'data.js' });
-  vm.runInContext('this.FirebaseSync = FirebaseSync; this.LeagueData = LeagueData;', sandbox);
-  sandbox.FirebaseSync.init();
+  sandbox.SupabaseSync.setCache(seasonData);
+  vm.runInContext('this.SupabaseSync = SupabaseSync; this.LeagueData = LeagueData;', sandbox);
+  sandbox.SupabaseSync.init();
   return sandbox.LeagueData;
 }
 function matchup(overrides) {

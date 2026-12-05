@@ -4,8 +4,7 @@
  * All admin views are rendered here, behind the auth boundary.
  * Write operations always call AuthBoundary.requireAuth() before proceeding.
  *
- * Bootstrap sequence (Firebase integration): both the Firestore data sync
- * (FirebaseSync, in data.js) and Firebase Auth's initial session check
+ * Bootstrap sequence: Supabase state sync and Firebase Auth's initial session check
  * (AuthBoundary.ready(), in auth-boundary.js) are asynchronous on page
  * load — there is nothing meaningful to render until both resolve. See
  * the #bootLoading screen in admin.html, shown until then.
@@ -90,7 +89,7 @@ const AdminApp = {
     });
 
     // Live multi-device sync: when another admin/device saves a change,
-    // Firestore pushes it here — re-render whatever view is currently open
+    // Supabase Realtime invalidates state — re-render the open view
     // so it doesn't go stale until a manual refresh.
     ActiveSync.onRemoteChange(() => {
       if (!document.getElementById('adminShell').classList.contains('hidden')) {
@@ -119,7 +118,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   AdminApp.init();
 
-  // Wait for both the Firestore data cache and Firebase Auth's initial
+  // Wait for both the Supabase data cache and Firebase Auth's initial
   // session check before showing anything — otherwise loadData() has
   // nothing to return yet, and we'd flash the login screen even for an
   // already-signed-in admin. LiveNba2k27PoolCache.ensureLoaded() joins

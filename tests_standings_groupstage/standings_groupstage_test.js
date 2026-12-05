@@ -257,10 +257,13 @@ test('Helper text accurately reflects cumulative Stage 2 only when Stage 2 exist
 // ─── CSS: the actual responsive rules exist in css/main.css ───────────
 test('css/main.css: mobile breakpoint collapses the group grid to 1 column, compacts group cards, and hides .is-collapsed bodies', () => {
   const css = fs.readFileSync(path.join(__dirname, '..', 'css', 'main.css'), 'utf8');
-  const mobileBlockMatch = css.match(/@media \(max-width: 700px\) \{([\s\S]*?)\n\}/);
-  assert(mobileBlockMatch, 'expected the existing 700px mobile breakpoint to still exist');
+  const mobileBlocks = [...css.matchAll(/@media \(max-width: 700px\) \{([\s\S]*?)\n\}/g)];
+  const mobileBlockMatch = mobileBlocks.find((match) => /\.group-stage-grid\s*\{/.test(match[1]));
+  assert(mobileBlockMatch, 'expected a 700px mobile breakpoint with Group Stage rules');
   const mobileBlock = mobileBlockMatch[1];
   assert(/\.group-stage-grid\s*\{\s*grid-template-columns:\s*1fr;\s*\}/.test(mobileBlock), 'expected groups to go to 1 column on mobile');
+  assert(css.indexOf('.group-stage-grid {\n  display: grid;') < css.indexOf('.group-stage-grid { grid-template-columns: 1fr;'),
+    'base group-grid rule must precede the mobile override in the cascade');
   assert(/\.group-team-cell\s*\{[^}]*flex-direction:\s*column/.test(mobileBlock), 'expected the team cell to stack vertically on mobile');
   assert(/\.group-card\.is-collapsed \.group-card-body\s*\{\s*display:\s*none;\s*\}/.test(mobileBlock), 'expected the collapse-hide rule to live inside the mobile block only');
 });

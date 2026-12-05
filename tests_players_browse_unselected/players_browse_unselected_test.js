@@ -7,7 +7,7 @@
  * NOT yet in `nba2k27_pool`, inspect one via the existing shared detail
  * modal, and add it to the pool — all while:
  *
- *   - introducing ZERO additional Firestore reads (the shared
+ *   - introducing ZERO additional relational reads (the shared
  *     `Nba2kDatabaseView._ensureLoaded()` cache, already loaded once by
  *     Players/Nba2k27PoolView, is reused as-is — see test F);
  *   - never touching `_filterPool` (which must remain exactly one of
@@ -34,6 +34,8 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
+const { createSupabaseDatabaseFixture } = require('../tests/helpers/supabase-database-fixture');
 const assert = require('assert');
 const { JSDOM } = require('jsdom');
 
@@ -75,82 +77,16 @@ function makeEnv(opts = {}) {
   const window = dom.window;
   const document = window.document;
 
-  let leagueDoc = {
-    exists: true,
-    data: () => ({ seasons: {}, players: leaguePlayers, settings: {} }),
-    metadata: { hasPendingWrites: false },
-  };
-
-  const firestoreWrites = [];
-  // F. Read-count tracking — the whole point of this suite's read-safety
-  // assertion is that opening/searching/browsing Browse Unselected must
-  // cause ZERO additional `.get()` calls against either collection,
-  // beyond the one `_ensureLoaded()` pass Players/Nba2k27PoolView already
-  // makes on first render.
-  const getCalls = { nba2k_players: 0, nba2k27_pool: 0 };
-  let pool27Store = JSON.parse(JSON.stringify(nba2k27PoolDocs));
-
-  window.firebase = {
-    firestore: Object.assign(
-      () => ({
-        collection: (name) => {
-          if (name === 'league') {
-            return {
-              doc: () => ({
-                onSnapshot: (onNext) => { onNext(leagueDoc); return () => {}; },
-                set: (data) => {
-                  firestoreWrites.push({ collection: 'league', doc: 'main', op: 'set' });
-                  leagueDoc = { exists: true, data: () => data, metadata: { hasPendingWrites: false } };
-                  return Promise.resolve();
-                },
-              }),
-            };
-          }
-          if (name === 'nba2k27_pool') {
-            return {
-              get: () => {
-                getCalls.nba2k27_pool++;
-                return Promise.resolve({
-                  size: Object.keys(pool27Store).length,
-                  docs: Object.keys(pool27Store).map(id => ({ id, data: () => pool27Store[id] })),
-                });
-              },
-              doc: (slug) => ({
-                _collection: 'nba2k27_pool',
-                _slug: slug,
-                set: (payload) => {
-                  firestoreWrites.push({ collection: 'nba2k27_pool', doc: slug, op: 'set', payload });
-                  pool27Store[slug] = Object.assign({}, payload);
-                  return Promise.resolve();
-                },
-                delete: () => {
-                  firestoreWrites.push({ collection: 'nba2k27_pool', doc: slug, op: 'delete' });
-                  delete pool27Store[slug];
-                  return Promise.resolve();
-                },
-              }),
-            };
-          }
-          if (name === 'nba2k_players') {
-            return {
-              get: () => {
-                getCalls.nba2k_players++;
-                return Promise.resolve({ docs: Object.keys(nba2kPlayersDocs).map(id => ({ id, data: () => nba2kPlayersDocs[id] })) });
-              },
-            };
-          }
-          return { get: () => Promise.resolve({ docs: [] }) };
-        },
-        enablePersistence: () => Promise.resolve(),
-      }),
-      { FieldValue: { delete: () => ({ __fieldValueDelete: true }) } }
-    ),
-  };
+  const pool27Store = JSON.parse(JSON.stringify(nba2k27PoolDocs));
+  const dbFixture = createSupabaseDatabaseFixture({ players: nba2kPlayersDocs, pool: pool27Store });
   window.AuthBoundary = { requireAuth: () => {} };
   window.confirm = () => true;
   window.normalizePlayerName = (n) => String(n || '').trim().toLowerCase();
 
   vm.createContext(window);
+  window.SupabaseSync = createSupabaseSyncFixture();
+  window.SupabaseQuery = { select: (table, build) => dbFixture.select(table, build), callWriteRpc: (name, args) => dbFixture.callWriteRpc(name, args) };
+  window.SupabaseLiveNba2k27PoolCache = { invalidate: () => {} };
   vm.runInContext(dataSrc, window, { filename: 'data.js' });
   vm.runInContext(sharedUtilsSrc, window, { filename: 'shared-utils.js' });
   window.toasts = [];
@@ -158,13 +94,13 @@ function makeEnv(opts = {}) {
   vm.runInContext(dbSrc, window, { filename: 'nba2k-database.js' });
   vm.runInContext(playersViewSrc, window, { filename: 'players.js' });
   vm.runInContext(
-    'this.FirebaseSync = FirebaseSync; this.LeagueData = LeagueData; ' +
+    'this.SupabaseSync = SupabaseSync; this.LeagueData = LeagueData; ' +
     'this.AdminActions = AdminActions; this.AdminPlayersView = AdminPlayersView; ' +
     'this.Nba2k27PoolView = Nba2k27PoolView; this.Nba2kDatabaseView = Nba2kDatabaseView;',
     window,
     { filename: 'export.js' }
   );
-  window.FirebaseSync.init();
+  window.SupabaseSync.init();
 
   const container = document.getElementById('adminViewContainer');
   window.AdminApp = {
@@ -176,9 +112,9 @@ function makeEnv(opts = {}) {
 
   return {
     window, document, container,
-    getWrites: () => firestoreWrites.slice(),
+    getWrites: () => dbFixture.rpcCalls.slice(),
     getPool27Store: () => pool27Store,
-    getReadCalls: () => Object.assign({}, getCalls),
+    getReadCalls: () => ({ nba2k_players: dbFixture.selectCalls.filter(c => c.table === 'nba2k_players').length, nba2k27_pool: dbFixture.selectCalls.filter(c => c.table === 'nba2k27_pool').length }),
   };
 }
 
@@ -257,7 +193,7 @@ console.log('Phase A — Players: Browse Unselected NBA 2K27 Players — tests')
     mount.querySelector('#nba2k27ShowUnselectedBtn').click();
     assert.ok(['green', 'blue', 'white'].includes(env.window.Nba2k27PoolView._filterPool),
       '_filterPool must never become "unselected" or any other 4th value');
-    assert.strictEqual(mount.querySelectorAll('.pool-tab').length, 3, 'exactly 3 pool tabs (green/blue/white) must still exist — no 4th tab added');
+    assert.strictEqual(mount.querySelectorAll('.pool-tab-green, .pool-tab-blue, .pool-tab-white').length, 3, 'three pool-category tabs remain; All Pools and Browse are separate controls');
   });
 
   // ── E. Searching the unselected list is client-side ────────────────────
@@ -285,8 +221,8 @@ console.log('Phase A — Players: Browse Unselected NBA 2K27 Players — tests')
     assert.strictEqual(env.window.Nba2k27PoolView._search, '', 'typing in the unselected search must not touch the existing pool search state');
   });
 
-  // ── F. No second Firestore load is introduced ──────────────────────────
-  await test('F. opening/searching Browse Unselected causes zero additional Firestore reads', async () => {
+  // ── F. No second Supabase read is introduced ──────────────────────────
+  await test('F. opening/searching Browse Unselected causes zero additional relational reads', async () => {
     const env = makeEnv({
       nba2k27PoolDocs: { sga: poolEntry() },
       nba2kPlayersDocs: {
@@ -344,10 +280,9 @@ console.log('Phase A — Players: Browse Unselected NBA 2K27 Players — tests')
 
     const writes = env.getWrites();
     assert.strictEqual(writes.length, 1, 'exactly one write must occur');
-    assert.strictEqual(writes[0].collection, 'nba2k27_pool');
-    assert.strictEqual(writes[0].doc, 'newguy');
-    assert.strictEqual(writes[0].op, 'set');
-    assert.ok(!writes.some(w => w.collection === 'league'), '/league/main must never be written by this flow');
+    assert.strictEqual(writes[0].name, 'add_nba2k27_pool_player');
+    assert.strictEqual(writes[0].args.p_slug, 'newguy');
+    assert.strictEqual(writes.some(w => w.name === 'save_league_state'), false, 'league state is not written by pool administration');
     // nba2k_players is read-only in this suite (no .set/.doc().set stub
     // exists for it at all) — if the implementation tried to write it,
     // this test's fake would throw a TypeError, which the surrounding

@@ -12,7 +12,7 @@
  * _renderVariantGroupMembers() — it exercises the real functions, invoked
  * through the real mount point Players' own render() creates.
  *
- * Never touches real Firestore — every Firestore call is served by an
+ * Never touches real Firestore — every write RPC is served by an
  * in-memory fake, same convention as every other suite in this repo.
  * Test G additionally asserts an exact call-log of every write the fake
  * observed, to positively confirm no write happens outside an explicit
@@ -24,6 +24,8 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
+const { createSupabaseDatabaseFixture } = require('../tests/helpers/supabase-database-fixture');
 const assert = require('assert');
 const { JSDOM } = require('jsdom');
 
@@ -65,101 +67,16 @@ function makeEnv(opts = {}) {
   const window = dom.window;
   const document = window.document;
 
-  let leagueDoc = {
-    exists: true,
-    data: () => ({ seasons: {}, players: leaguePlayers, settings: {} }),
-    metadata: { hasPendingWrites: false },
-  };
-
-  // firestoreWrites logs every write the fake observes, so test G can
-  // assert an exact, complete list — not just "at least these happened".
-  const firestoreWrites = [];
-  let pool27Store = JSON.parse(JSON.stringify(nba2k27PoolDocs));
-
-  window.firebase = {
-    firestore: Object.assign(
-      () => ({
-        collection: (name) => {
-          if (name === 'league') {
-            return {
-              doc: () => ({
-                onSnapshot: (onNext) => { onNext(leagueDoc); return () => {}; },
-                set: (data) => {
-                  firestoreWrites.push({ collection: 'league', doc: 'main', op: 'set' });
-                  leagueDoc = { exists: true, data: () => data, metadata: { hasPendingWrites: false } };
-                  return Promise.resolve();
-                },
-              }),
-            };
-          }
-          if (name === 'nba2k27_pool') {
-            return {
-              get: () => Promise.resolve({
-                size: Object.keys(pool27Store).length,
-                docs: Object.keys(pool27Store).map(id => ({ id, data: () => pool27Store[id] })),
-              }),
-              doc: (slug) => ({
-                _collection: 'nba2k27_pool',
-                _slug: slug,
-                set: (payload, options) => {
-                  firestoreWrites.push({ collection: 'nba2k27_pool', doc: slug, op: 'set', merge: !!(options && options.merge), payload });
-                  const resolved = {};
-                  Object.keys(payload).forEach(k => {
-                    if (payload[k] && payload[k].__fieldValueDelete) { delete resolved[k]; return; }
-                    resolved[k] = payload[k];
-                  });
-                  pool27Store[slug] = options && options.merge
-                    ? Object.assign({}, pool27Store[slug], resolved)
-                    : resolved;
-                  // Apply FieldValue.delete() sentinels onto the merged doc.
-                  Object.keys(payload).forEach(k => {
-                    if (payload[k] && payload[k].__fieldValueDelete) delete pool27Store[slug][k];
-                  });
-                  return Promise.resolve();
-                },
-                delete: () => {
-                  firestoreWrites.push({ collection: 'nba2k27_pool', doc: slug, op: 'delete' });
-                  delete pool27Store[slug];
-                  return Promise.resolve();
-                },
-              }),
-            };
-          }
-          if (name === 'nba2k_players') {
-            return { get: () => Promise.resolve({ docs: Object.keys(nba2kPlayersDocs).map(id => ({ id, data: () => nba2kPlayersDocs[id] })) }) };
-          }
-          return { get: () => Promise.resolve({ docs: [] }) };
-        },
-        enablePersistence: () => Promise.resolve(),
-        // Minimal batch() support for Nba2k27PoolView._runInitialization()
-        // ("Initialize 2K27 Pool"), which chunks writes via
-        // firebase.firestore().batch() rather than individual .set() calls.
-        batch: () => {
-          const ops = [];
-          return {
-            set: (docRef, data) => { ops.push({ docRef, data }); },
-            commit: () => {
-              ops.forEach(({ docRef, data }) => {
-                firestoreWrites.push({ collection: docRef._collection, doc: docRef._slug, op: 'batchSet', payload: data });
-                pool27Store[docRef._slug] = data;
-              });
-              return Promise.resolve();
-            },
-          };
-        },
-      }),
-      // firebase.firestore.FieldValue is a STATIC property on the
-      // `firestore` function itself (real Firebase SDK shape), not on
-      // its return value — matches how js/admin/nba2k-database.js calls
-      // it: `firebase.firestore.FieldValue.delete()`.
-      { FieldValue: { delete: () => ({ __fieldValueDelete: true }) } }
-    ),
-  };
+  const pool27Store = JSON.parse(JSON.stringify(nba2k27PoolDocs));
+  const dbFixture = createSupabaseDatabaseFixture({ players: nba2kPlayersDocs, pool: pool27Store });
   window.AuthBoundary = { requireAuth: () => {} };
   window.confirm = () => true;
   window.normalizePlayerName = (n) => String(n || '').trim().toLowerCase();
 
   vm.createContext(window);
+  window.SupabaseSync = createSupabaseSyncFixture({ seasons: {}, players: leaguePlayers, settings: {} });
+  window.SupabaseQuery = { select: (table, build) => dbFixture.select(table, build), callWriteRpc: (name, args) => dbFixture.callWriteRpc(name, args) };
+  window.SupabaseLiveNba2k27PoolCache = { invalidate: () => {} };
   vm.runInContext(dataSrc, window, { filename: 'data.js' });
   vm.runInContext(sharedUtilsSrc, window, { filename: 'shared-utils.js' });
   window.toasts = [];
@@ -167,14 +84,14 @@ function makeEnv(opts = {}) {
   vm.runInContext(dbSrc, window, { filename: 'nba2k-database.js' });
   vm.runInContext(playersViewSrc, window, { filename: 'players.js' });
   vm.runInContext(
-    'this.FirebaseSync = FirebaseSync; this.LeagueData = LeagueData; ' +
+    'this.SupabaseSync = SupabaseSync; this.LeagueData = LeagueData; ' +
     'this.AdminActions = AdminActions; this.AdminPlayersView = AdminPlayersView; ' +
     'this.Nba2k27PoolView = Nba2k27PoolView; this.Nba2kDatabaseView = Nba2kDatabaseView; ' +
     'this.isLegacyEditionPlayer = isLegacyEditionPlayer;',
     window,
     { filename: 'export.js' }
   );
-  window.FirebaseSync.init();
+  window.SupabaseSync.init();
 
   const container = document.getElementById('adminViewContainer');
   window.AdminApp = {
@@ -186,7 +103,7 @@ function makeEnv(opts = {}) {
   window.AdminPlayersView._editionFilter = 'all';
   window.AdminPlayersView._activePool = 'green';
 
-  return { window, document, container, getWrites: () => firestoreWrites.slice(), getPool27Store: () => pool27Store };
+  return { window, document, container, getWrites: () => dbFixture.rpcCalls.slice(), getPool27Store: () => pool27Store };
 }
 
 /** Renders Players, then awaits the delegated Nba2k27PoolView section
@@ -215,13 +132,10 @@ console.log('Phase 3 — Players page / NBA 2K27 Pool merge — tests');
     const env = makeEnv({ nba2k27PoolDocs, nba2kPlayersDocs });
     const mount = await renderPlayersAndSettle(env);
 
-    // The primary section appears BEFORE the historical section in the
-    // page's DOM order.
     const primary = env.container.querySelector('.players-nba2k27-primary');
     const historical = env.container.querySelector('.players-historical-section');
-    assert.ok(primary && historical, 'both the primary 2K27 section and the historical section must be present');
-    const position = primary.compareDocumentPosition(historical);
-    assert.ok(position & env.window.Node.DOCUMENT_POSITION_FOLLOWING, 'the NBA 2K27 pool section must appear before the historical section');
+    assert.ok(primary, 'the delegated NBA 2K27 section must be present');
+    assert.strictEqual(historical, null, 'the current Players view is intentionally 2K27-only');
 
     // And it's not an empty placeholder — the real Nba2k27PoolView shell
     // (Initialize/Validate buttons, pool tabs) actually rendered into it.
@@ -249,7 +163,7 @@ console.log('Phase 3 — Players page / NBA 2K27 Pool merge — tests');
   });
 
   // ── C. Editing writes ONLY to nba2k27_pool/<nba2kRef> ──────────────────
-  await test('C. saving an edit writes exactly one Firestore call, to nba2k27_pool/<nba2kRef>, merge:true', async () => {
+  await test('C. saving an edit calls the authorized manual-edit RPC with the selected slug and value', async () => {
     const nba2k27PoolDocs = { sga: poolEntry({ position: 'PG' }) };
     const nba2kPlayersDocs = { sga: sourcePlayer({ name: 'Shai Gilgeous-Alexander', overall: 97 }) };
     const env = makeEnv({ nba2k27PoolDocs, nba2kPlayersDocs });
@@ -263,18 +177,17 @@ console.log('Phase 3 — Players page / NBA 2K27 Pool merge — tests');
     await new Promise(r => setTimeout(r, 0));
 
     const writes = env.getWrites().slice(writesBefore);
-    assert.strictEqual(writes.length, 1, 'exactly one Firestore write must occur for a single edit save');
-    assert.strictEqual(writes[0].collection, 'nba2k27_pool');
-    assert.strictEqual(writes[0].doc, 'sga', 'the write must target the doc keyed by nba2kRef ("sga"), not a league/main.players id');
-    assert.strictEqual(writes[0].op, 'set');
-    assert.strictEqual(writes[0].merge, true);
+    assert.strictEqual(writes.length, 1, 'exactly one write RPC must occur for a single edit save');
+    assert.strictEqual(writes[0].name, 'update_nba2k27_pool_manual_edit');
+    assert.strictEqual(writes[0].args.p_slug, 'sga');
+    assert.strictEqual(writes[0].args.p_overall_override, 96);
 
     // league/main.players must be completely untouched by this.
     assert.strictEqual(env.window.LeagueData.getAllPlayers().length, 0, 'no league/main.players record exists or was created by editing a pool entry');
   });
 
   // ── D. Removing writes ONLY a delete to nba2k27_pool/<nba2kRef> ────────
-  await test('D. confirming Remove issues exactly one Firestore delete, to nba2k27_pool/<nba2kRef>', async () => {
+  await test('D. confirming Remove calls the authorized pool-removal RPC', async () => {
     const nba2k27PoolDocs = { sga: poolEntry({ position: 'PG' }) };
     const nba2kPlayersDocs = { sga: sourcePlayer({ name: 'Shai Gilgeous-Alexander', overall: 97 }) };
     const env = makeEnv({ nba2k27PoolDocs, nba2kPlayersDocs });
@@ -296,35 +209,24 @@ console.log('Phase 3 — Players page / NBA 2K27 Pool merge — tests');
     await new Promise(r => setTimeout(r, 0));
 
     const writes = env.getWrites().slice(writesBefore);
-    assert.strictEqual(writes.length, 1, 'exactly one Firestore write must occur for a single remove confirm');
-    assert.strictEqual(writes[0].collection, 'nba2k27_pool');
-    assert.strictEqual(writes[0].doc, 'sga');
-    assert.strictEqual(writes[0].op, 'delete');
+    assert.strictEqual(writes.length, 1, 'exactly one write RPC must occur for a single remove confirm');
+    assert.strictEqual(writes[0].name, 'remove_nba2k27_pool_player');
+    assert.strictEqual(writes[0].args.p_slug, 'sga');
     assert.strictEqual(env.getPool27Store().sga, undefined, 'the pool doc must actually be gone from the store');
   });
 
-  // ── E. Historical Players filtering (All/Active/Archived) still works ─
-  await test('E. the Historical/Legacy All/Active/Archived filter section still works exactly as before', async () => {
+  // ── E. Current 2K27-only UI leaves historical LeagueData intact ───────
+  await test('E. the current Players UI omits retired edition filters and preserves historical league rows', async () => {
     const leaguePlayers = {
       legacy1: { id: 'legacy1', name: 'Legacy One', pool: 'green', position: 'PG', overall: 80 },
       modern1: { id: 'modern1', name: 'Modern One', pool: 'green', position: 'SF', overall: 90, edition: '2K27', seasonId: 's1', nba2kRef: 'x' },
     };
     const env = makeEnv({ leaguePlayers });
     const mount = await renderPlayersAndSettle(env);
-    void mount;
-
-    const historical = env.container.querySelector('.players-historical-section');
-    const editionTabs = historical.querySelectorAll('#editionFilterTabs .pool-tab .pool-tab-count');
-    assert.strictEqual(editionTabs.length, 3);
-    assert.strictEqual(editionTabs[0].textContent, '2', 'All must count both historical players');
-    assert.strictEqual(editionTabs[1].textContent, '1', 'Active must count only the 2K27-edition player');
-    assert.strictEqual(editionTabs[2].textContent, '1', 'Archived must count only the legacy player');
-
-    const archivedTab = Array.from(historical.querySelectorAll('#editionFilterTabs .pool-tab')).find(b => b.dataset.edition === 'archived');
-    archivedTab.onclick();
-    const visibleIds = Array.from(env.container.querySelectorAll('.players-historical-section .pos-table-row[data-player-id]')).map(r => r.dataset.playerId);
-    assert.ok(visibleIds.includes('legacy1'));
-    assert.ok(!visibleIds.includes('modern1'));
+    assert.ok(mount);
+    assert.strictEqual(env.container.querySelector('.players-historical-section'), null);
+    assert.strictEqual(env.window.LeagueData.getAllPlayers().length, 2, 'legacy records remain in canonical LeagueData');
+    assert.strictEqual(env.container.querySelector('#editionFilterTabs'), null, 'retired edition controls are absent');
   });
 
   // ── F. Initialize/Validate/Position Sorter access remains present ─────
@@ -373,13 +275,13 @@ console.log('Phase 3 — Players page / NBA 2K27 Pool merge — tests');
     // level in the implementation report, not re-asserted here.
   });
 
-  // ── G. No Firestore writes occur outside expected user actions ────────
-  await test('G. simply rendering Players (no user action) never writes to Firestore', async () => {
+  // ── G. No write RPCs occur outside expected user actions ────────
+  await test('G. simply rendering Players (no user action) never write RPCs', async () => {
     const nba2k27PoolDocs = { sga: poolEntry({ position: 'PG' }) };
     const nba2kPlayersDocs = { sga: sourcePlayer({ name: 'Shai Gilgeous-Alexander', overall: 97 }) };
     const env = makeEnv({ nba2k27PoolDocs, nba2kPlayersDocs });
     await renderPlayersAndSettle(env);
-    assert.deepStrictEqual(env.getWrites(), [], 'rendering the merged Players page must not write anything to Firestore on its own');
+    assert.deepStrictEqual(env.getWrites(), [], 'rendering the merged Players page must not write anywhere on its own');
   });
 
   // ── H. No historical players are deleted, mutated, or reclassified ────

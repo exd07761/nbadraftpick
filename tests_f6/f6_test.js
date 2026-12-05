@@ -2,8 +2,9 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
 
-const dataJsPath = path.join(__dirname, '..', 'nbadraftpick-main', 'js', 'data.js');
+const dataJsPath = path.join(__dirname, '..', '', 'js', 'data.js');
 const src = fs.readFileSync(dataJsPath, 'utf8');
 
 function makeSandbox() {
@@ -22,6 +23,7 @@ function makeSandbox() {
     showToast: () => {},
   };
   vm.createContext(sandbox);
+  sandbox.SupabaseSync = createSupabaseSyncFixture();
   vm.runInContext(src, sandbox, { filename: 'data.js' });
   // Top-level `const`/`let` bindings from a vm script don't attach to the
   // sandbox object automatically (only `var`/functions do) — pull the
@@ -29,18 +31,18 @@ function makeSandbox() {
   // shares the same lexical scope.
   vm.runInContext(
     'this.LeagueData = LeagueData; this.AdminActions = AdminActions; ' +
-    'this.FirebaseSync = FirebaseSync; this.getDefaultData = getDefaultData;',
+    'this.SupabaseSync = SupabaseSync; this.getDefaultData = getDefaultData;',
     sandbox,
     { filename: 'export.js' }
   );
 
   // Swap the Firestore-backed storage for a simple in-memory object so we
   // can test without a browser/network. loadData()/saveData() only ever
-  // go through FirebaseSync.getCache()/save(), so overriding those two
+  // go through SupabaseSync.getCache()/save(), so overriding those two
   // methods is enough — everything else in the file is untouched.
   let cache = sandbox.getDefaultData();
-  sandbox.FirebaseSync.getCache = () => cache;
-  sandbox.FirebaseSync.save = (data) => { cache = data; };
+  sandbox.SupabaseSync.getCache = () => cache;
+  sandbox.SupabaseSync.save = (data) => { cache = data; };
 
   return sandbox;
 }
@@ -102,7 +104,7 @@ function buildScenario(sandbox) {
 // isn't exposed, so we reach into the season via a raw read/write of the
 // same storage the sandbox exposes, mimicking what commitTrade() writes.
 function injectTradeFeeSplit(sandbox, seasonId, participantId, amount, otherParticipantId) {
-  const cache = sandbox.FirebaseSync.getCache();
+  const cache = sandbox.SupabaseSync.getCache();
   const data = JSON.parse(JSON.stringify(cache));
   const season = data.seasons[seasonId];
   const tradeId = 'txn_fake_trade';
@@ -125,12 +127,12 @@ function injectTradeFeeSplit(sandbox, seasonId, participantId, amount, otherPart
     relatedTransactionId: tradeId, description: 'Trade fee — Team B share', approvedBy: 'commissioner',
   });
   season.pot = (season.pot || 0) + amount * 2;
-  sandbox.FirebaseSync.save(data);
+  sandbox.SupabaseSync.save(data);
   return 'txn_fake_split';
 }
 
 function injectStreamedGames(sandbox, seasonId, streamerName, count) {
-  const cache = sandbox.FirebaseSync.getCache();
+  const cache = sandbox.SupabaseSync.getCache();
   const data = JSON.parse(JSON.stringify(cache));
   const season = data.seasons[seasonId];
   season.schedule = season.schedule || [];
@@ -142,7 +144,7 @@ function injectStreamedGames(sandbox, seasonId, streamerName, count) {
     });
   }
   season.schedule.push({ round: 1, matchups });
-  sandbox.FirebaseSync.save(data);
+  sandbox.SupabaseSync.save(data);
 }
 
 console.log('F6 tests');

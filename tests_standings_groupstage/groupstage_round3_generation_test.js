@@ -11,6 +11,7 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
 const assert = require('assert');
 const src = fs.readFileSync(path.join(__dirname, '..', 'js', 'data.js'), 'utf8');
 
@@ -33,24 +34,16 @@ const fixture = {
   } },
 };
 
-const doc = { exists: true, data: () => fixture, metadata: { hasPendingWrites: false } };
-const sandbox = {
-  console,
-  firebase: { firestore: () => ({
-    collection: () => ({ doc: () => ({
-      onSnapshot: (cb) => { cb(doc); return () => {}; },
-      set: () => Promise.resolve(),
-    }) }),
-    enablePersistence: () => Promise.resolve(),
-  }) },
-};
+const sandbox = { console };
 vm.createContext(sandbox);
+  sandbox.SupabaseSync = createSupabaseSyncFixture();
 vm.runInContext(src, sandbox, { filename: 'data.js' });
-vm.runInContext('this.FirebaseSync = FirebaseSync; this.LeagueData = LeagueData; this.AdminActions = AdminActions;', sandbox);
-sandbox.FirebaseSync.init();
+  sandbox.SupabaseSync.setCache(fixture);
+vm.runInContext('this.SupabaseSync = SupabaseSync; this.LeagueData = LeagueData; this.AdminActions = AdminActions;', sandbox);
+  sandbox.SupabaseSync.init();
 
 sandbox.AdminActions.generateGroupStageSchedule('s', round1);
-let cache = sandbox.FirebaseSync.getCache();
+let cache = sandbox.SupabaseSync.getCache();
 let season = cache.seasons.s;
 assert.strictEqual(season.schedule.flatMap(r => r.matchups).length, 24);
 season.schedule.forEach(r => r.matchups.forEach(m => { if (m.teamB !== null) { m.status = 'completed'; m.scoreA = 100; m.scoreB = 90; m.winner = m.teamA; } }));
@@ -68,13 +61,13 @@ assert.throws(
 );
 
 sandbox.AdminActions.generateGroupStageRound2('s', round2);
-cache = sandbox.FirebaseSync.getCache(); season = cache.seasons.s;
+cache = sandbox.SupabaseSync.getCache(); season = cache.seasons.s;
 assert.strictEqual(season.groupStageState.stage, 2);
 assert.strictEqual(season.schedule.flatMap(r => r.matchups).filter(m => m.stage === 2).length, 24);
 season.schedule.filter(r => r.matchups.some(m => m.stage === 2)).forEach(r => r.matchups.forEach(m => { if (m.stage === 2 && m.teamB !== null) { m.status = 'completed'; m.scoreA = 101; m.scoreB = 95; m.winner = m.teamA; } }));
 
 sandbox.AdminActions.generateGroupStageRound3('s', round3);
-cache = sandbox.FirebaseSync.getCache(); season = cache.seasons.s;
+cache = sandbox.SupabaseSync.getCache(); season = cache.seasons.s;
 const stage3Matchups = season.schedule.flatMap(r => r.matchups).filter(m => m.stage === 3 && m.teamB !== null);
 assert(stage3Matchups.some(m => [m.teamA, m.teamB].sort().join('|') === ['p1', 'p2'].sort().join('|')), 'Stage 3 should allow the Round 1 rematch p1 vs p2.');
 assert(stage3Matchups.some(m => [m.teamA, m.teamB].sort().join('|') === ['p1', 'p5'].sort().join('|')), 'Stage 3 should allow the Round 2 rematch p1 vs p5.');

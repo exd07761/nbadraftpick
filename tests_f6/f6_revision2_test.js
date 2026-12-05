@@ -2,8 +2,9 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
 
-const dataJsPath = path.join(__dirname, '..', 'nbadraftpick-main', 'js', 'data.js');
+const dataJsPath = path.join(__dirname, '..', '', 'js', 'data.js');
 const src = fs.readFileSync(dataJsPath, 'utf8');
 
 function makeSandbox() {
@@ -13,14 +14,15 @@ function makeSandbox() {
     showToast: () => {},
   };
   vm.createContext(sandbox);
+  sandbox.SupabaseSync = createSupabaseSyncFixture();
   vm.runInContext(src, sandbox, { filename: 'data.js' });
   vm.runInContext(
-    'this.LeagueData = LeagueData; this.AdminActions = AdminActions; this.FirebaseSync = FirebaseSync; this.getDefaultData = getDefaultData;',
+    'this.LeagueData = LeagueData; this.AdminActions = AdminActions; this.SupabaseSync = SupabaseSync; this.getDefaultData = getDefaultData;',
     sandbox, { filename: 'export.js' }
   );
   let cache = sandbox.getDefaultData();
-  sandbox.FirebaseSync.getCache = () => cache;
-  sandbox.FirebaseSync.save = (data) => { cache = data; };
+  sandbox.SupabaseSync.getCache = () => cache;
+  sandbox.SupabaseSync.save = (data) => { cache = data; };
   return sandbox;
 }
 
@@ -38,7 +40,7 @@ function throws(fn, msg) {
 }
 
 function injectTrade(sandbox, seasonId, pA, pB, feeEach) {
-  const cache = sandbox.FirebaseSync.getCache();
+  const cache = sandbox.SupabaseSync.getCache();
   const data = JSON.parse(JSON.stringify(cache));
   const season = data.seasons[seasonId];
   const tradeId = 'txn_trade_' + Math.random().toString(36).slice(2);
@@ -51,36 +53,36 @@ function injectTrade(sandbox, seasonId, pA, pB, feeEach) {
   season.transactions.push({ id: splitA, seasonId, seasonDay: season.currentSeasonDay, timestamp: new Date().toISOString(), type: 'tradeFeeSplit', teamA: pA, teamB: null, playersOut: [], playersIn: [], amount: feeEach, status: 'pending', relatedTransactionId: tradeId, description: 'Trade fee — Team A share', approvedBy: 'commissioner' });
   season.transactions.push({ id: splitB, seasonId, seasonDay: season.currentSeasonDay, timestamp: new Date().toISOString(), type: 'tradeFeeSplit', teamA: pB, teamB: null, playersOut: [], playersIn: [], amount: feeEach, status: 'pending', relatedTransactionId: tradeId, description: 'Trade fee — Team B share', approvedBy: 'commissioner' });
   season.pot = (season.pot || 0) + feeEach * 2;
-  sandbox.FirebaseSync.save(data);
+  sandbox.SupabaseSync.save(data);
   return { tradeId, splitA, splitB };
 }
 
 function injectSwap(sandbox, seasonId, participantId, fee, isJoker) {
-  const cache = sandbox.FirebaseSync.getCache();
+  const cache = sandbox.SupabaseSync.getCache();
   const data = JSON.parse(JSON.stringify(cache));
   const season = data.seasons[seasonId];
   const id = 'txn_swap_' + Math.random().toString(36).slice(2);
   season.transactions.push({ id, seasonId, seasonDay: season.currentSeasonDay, timestamp: new Date().toISOString(), type: isJoker ? 'jokerSwap' : 'swap', teamA: participantId, teamB: null, playersOut: [{}], playersIn: [{}], fee, feeDoubled: false, status: 'pending', approvedBy: 'commissioner' });
   season.pot = (season.pot || 0) + fee;
-  sandbox.FirebaseSync.save(data);
+  sandbox.SupabaseSync.save(data);
   return id;
 }
 
 function injectLegacySwap(sandbox, seasonId, participantId, fee) {
-  const cache = sandbox.FirebaseSync.getCache();
+  const cache = sandbox.SupabaseSync.getCache();
   const data = JSON.parse(JSON.stringify(cache));
   const season = data.seasons[seasonId];
   const id = 'txn_legacyswap_' + Math.random().toString(36).slice(2);
   season.transactions.push({ id, seasonId, seasonDay: season.currentSeasonDay, timestamp: new Date().toISOString(), type: 'swap', teamA: participantId, teamB: null, playersOut: [{}], playersIn: [{}], fee, feeDoubled: false, approvedBy: 'commissioner' });
   season.pot = (season.pot || 0) + fee;
-  sandbox.FirebaseSync.save(data);
+  sandbox.SupabaseSync.save(data);
   return id;
 }
 
 function makeLegacyParticipant(sandbox, seasonId, name) {
   const { AdminActions } = sandbox;
   const p = AdminActions.addParticipant(seasonId, name);
-  const cache = sandbox.FirebaseSync.getCache();
+  const cache = sandbox.SupabaseSync.getCache();
   const data = JSON.parse(JSON.stringify(cache));
   const season = data.seasons[seasonId];
   const chargeTxn = season.transactions.find((t) => t.type === 'entryFee' && t.teamA === p.id);
@@ -88,7 +90,7 @@ function makeLegacyParticipant(sandbox, seasonId, name) {
     season.transactions = season.transactions.filter((t) => t.id !== chargeTxn.id);
     season.pot -= chargeTxn.amount;
   }
-  sandbox.FirebaseSync.save(data);
+  sandbox.SupabaseSync.save(data);
   return p;
 }
 
@@ -100,10 +102,10 @@ console.log('F6 Revision 2 tests (charge vs. payment)');
   const { AdminActions, LeagueData } = sandbox;
   const season = AdminActions.createSeason('Acceptance2');
   {
-    const cache = sandbox.FirebaseSync.getCache();
+    const cache = sandbox.SupabaseSync.getCache();
     const data = JSON.parse(JSON.stringify(cache));
     data.seasons[season.id].financialSettings = { entryFee: 2000, freeTrades: 2, freeSwaps: 2 };
-    sandbox.FirebaseSync.save(data);
+    sandbox.SupabaseSync.save(data);
   }
   const p = AdminActions.addParticipant(season.id, 'Gigs');
   const other = AdminActions.addParticipant(season.id, 'Opponent');
@@ -200,10 +202,10 @@ console.log('F6 Revision 2 tests (charge vs. payment)');
   const { AdminActions, LeagueData } = sandbox;
   const season = AdminActions.createSeason('CDE');
   {
-    const cache = sandbox.FirebaseSync.getCache();
+    const cache = sandbox.SupabaseSync.getCache();
     const data = JSON.parse(JSON.stringify(cache));
     data.seasons[season.id].financialSettings = { entryFee: 2000, freeTrades: 2, freeSwaps: 2 };
-    sandbox.FirebaseSync.save(data);
+    sandbox.SupabaseSync.save(data);
   }
   const p = AdminActions.addParticipant(season.id, 'P');
   const potFixed = LeagueData.getTransactionState(season.id).pot;
@@ -341,11 +343,11 @@ console.log('F6 Revision 2 tests (charge vs. payment)');
   });
 
   check('I6: streamer salary unaffected — still snapshot-based, still decreases pot', () => {
-    const cache = sandbox.FirebaseSync.getCache();
+    const cache = sandbox.SupabaseSync.getCache();
     const data = JSON.parse(JSON.stringify(cache));
     const s = data.seasons[season.id];
     s.schedule = [{ round: 1, matchups: Array.from({ length: 14 }, (_, i) => ({ id: 'm' + i, teamA: 'x', teamB: 'y', scoreA: 1, scoreB: 0, winner: 'x', streamer: 'Streamy', status: 'completed', playedAt: new Date().toISOString() })) }];
-    sandbox.FirebaseSync.save(data);
+    sandbox.SupabaseSync.save(data);
     const potBefore = LeagueData.getTransactionState(season.id).pot;
     const result = AdminActions.payStreamerSalaries(season.id, { streamerParticipantMap: { Streamy: p.id }, reason: 'payout' });
     eq(result.pot, potBefore - result.individualSalary);

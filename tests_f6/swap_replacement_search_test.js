@@ -10,6 +10,7 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
 
 const dataJsPath = path.join(__dirname, '..', 'js', 'data.js');
 const tradesJsPath = path.join(__dirname, '..', 'js', 'admin', 'trades.js');
@@ -28,10 +29,11 @@ function makeSandbox() {
     showToast: () => {},
   };
   vm.createContext(sandbox);
+  sandbox.SupabaseSync = createSupabaseSyncFixture();
   vm.runInContext(dataSrc, sandbox, { filename: 'data.js' });
   vm.runInContext(
     'this.LeagueData = LeagueData; this.AdminActions = AdminActions; ' +
-    'this.FirebaseSync = FirebaseSync; this.getDefaultData = getDefaultData;',
+    'this.SupabaseSync = SupabaseSync; this.getDefaultData = getDefaultData;',
     sandbox, { filename: 'export.js' }
   );
   // AdminTradesView only needs to be an object literal here — same
@@ -40,8 +42,8 @@ function makeSandbox() {
   vm.runInContext('this.AdminTradesView = AdminTradesView;', sandbox, { filename: 'export2.js' });
 
   let cache = sandbox.getDefaultData();
-  sandbox.FirebaseSync.getCache = () => cache;
-  sandbox.FirebaseSync.save = (data) => { cache = data; };
+  sandbox.SupabaseSync.getCache = () => cache;
+  sandbox.SupabaseSync.save = (data) => { cache = data; };
   return sandbox;
 }
 
@@ -80,14 +82,14 @@ const lebron = AdminActions.addPlayer({ name: 'LeBron James', position: 'SF', ov
 const curry = AdminActions.addPlayer({ name: 'Stephen Curry', position: 'PG', overall: 96, pool: 'blue' });
 const durant = AdminActions.addPlayer({ name: 'Kevin Durant', position: 'SF', overall: 95, pool: 'blue' });
 
-const cache = sandbox.FirebaseSync.getCache();
+const cache = sandbox.SupabaseSync.getCache();
 const s = cache.seasons[seasonId];
 s.currentRosters = {
   [pA.id]: [{ playerId: outgoing.id, source: 'draft', draftSlot: 1 }],
 };
 s.rostersInitialized = true;
 s.draftComplete = true;
-sandbox.FirebaseSync.save(cache);
+  sandbox.SupabaseSync.save(cache);
 
 const roster = LeagueData.getRosterForTransactions(seasonId, pA.id);
 const outgoingEntry = roster.find((e) => e.playerId === outgoing.id);

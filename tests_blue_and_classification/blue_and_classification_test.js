@@ -7,11 +7,9 @@
  *  - Complete removal of the old 10th-pick Blue rule/fee (Rule D).
  *  - Blue+Joker interaction: a Blue Joker counts as one Blue; a Green
  *    Joker never affects the Blue count; Joker itself adds no fee.
- *  - RED/YELLOW classification persistence: a player's ORIGINAL
- *    classification survives being swapped back into the available pool,
- *    and evaluateSwap/commitSwap enforce "RED only swaps with RED,
- *    YELLOW only with YELLOW" using each player's BASE classification
- *    (ignoring any Joker/PINK overlay).
+ *  - Draft classification history remains stable across swaps. Current
+ *    product rules reserve drafted players from replacement pools and
+ *    allow RED/YELLOW mismatches during swaps.
  *
  * Loads the REAL js/data.js in a vm sandbox (same pattern as the other
  * data.js-backed suites in this repo).
@@ -47,26 +45,21 @@ function test(name, fn) {
 }
 
 function makeSandbox(seasonData, playersData) {
-  const dataDoc = { exists: true, data: () => ({ seasons: seasonData, players: playersData || {}, settings: {} }), metadata: { hasPendingWrites: false } };
+  const cache = { seasons: seasonData, players: playersData || {}, settings: {} };
   const sandbox = {
     console,
     window: { USE_SUPABASE_SYNC: false },
-    firebase: {
-      firestore: () => ({
-        collection: () => ({
-          doc: () => ({
-            onSnapshot: (onNext) => { onNext(dataDoc); return () => {}; },
-            set: () => Promise.resolve(),
-          }),
-        }),
-        enablePersistence: () => Promise.resolve(),
-      }),
+    SupabaseSync: {
+      init() { return Promise.resolve(); }, getCache() { return cache; },
+      save(data) { Object.assign(cache, JSON.parse(JSON.stringify(data))); },
+      saveAndConfirm(data) { this.save(data); return Promise.resolve(data); },
+      waitForPendingSave() { return Promise.resolve(); }, onRemoteChange() { return () => {}; },
     },
   };
   vm.createContext(sandbox);
   vm.runInContext(src, sandbox, { filename: 'data.js' });
-  vm.runInContext('this.FirebaseSync = FirebaseSync; this.LeagueData = LeagueData; this.AdminActions = AdminActions;', sandbox, { filename: 'export.js' });
-  sandbox.FirebaseSync.init();
+  vm.runInContext('this.ActiveSync = ActiveSync; this.LeagueData = LeagueData; this.AdminActions = AdminActions;', sandbox, { filename: 'export.js' });
+  sandbox.SupabaseSync.init();
   return { LeagueData: sandbox.LeagueData, AdminActions: sandbox.AdminActions };
 }
 
@@ -378,42 +371,45 @@ function classificationFixture() {
   return { seasons, players };
 }
 
-test('26/30. Originally RED player remains RED when swapped back into the pool, and the pool exposes it', () => {
+test('26/30. A swapped-out RED draft pick stays reserved but keeps its RED classification history', () => {
   const { seasons, players } = classificationFixture();
   const { AdminActions, LeagueData } = makeSandbox(seasons, players);
   AdminActions.commitSwap('s1', { participantId: 'p1', outgoingPlayerId: 'lebron', incomingPlayerId: 'redPoolGuy' });
   const pool = LeagueData.getSwapEligibleReplacements('s1', '');
-  const lebronInPool = pool.find((p) => p.id === 'lebron');
-  assert(lebronInPool, 'LeBron should now be in the available pool');
-  assert.strictEqual(lebronInPool.classification, 'RED', 'LeBron must remain RED in the pool, not revert to unclassified/Green');
+  assert(!pool.some((p) => p.id === 'lebron'), 'draft-history players remain reserved from the replacement pool');
+  assert.equal(LeagueData.getSeason('s1').playerDraftPicks.find((pick) => pick.playerId === 'lebron').pick, 1,
+    'the original first-pick record remains the source of RED history after a swap');
 });
 
-test('27. Originally YELLOW player remains YELLOW when swapped back into the pool', () => {
+test('27. A swapped-out YELLOW draft pick stays reserved but keeps its YELLOW classification history', () => {
   const { seasons, players } = classificationFixture();
   const { AdminActions, LeagueData } = makeSandbox(seasons, players);
   AdminActions.commitSwap('s1', { participantId: 'p1', outgoingPlayerId: 'yellowGuy', incomingPlayerId: 'yellowPoolGuy' });
   const pool = LeagueData.getSwapEligibleReplacements('s1', '');
-  const found = pool.find((p) => p.id === 'yellowGuy');
-  assert(found, 'yellowGuy should now be in the available pool');
-  assert.strictEqual(found.classification, 'YELLOW');
+  assert(!pool.some((p) => p.id === 'yellowGuy'), 'draft-history players remain reserved from the replacement pool');
+  const season = LeagueData.getSeason('s1');
+  const originalYellowPick = season.playerDraftPicks.find((pick) => pick.playerId === 'yellowGuy');
+  assert.equal(originalYellowPick.participantId, 'p1');
+  assert.equal(season.playerDraftPicks.filter((pick) => pick.participantId === 'p1').findIndex((pick) => pick.playerId === 'yellowGuy') + 1, 3,
+    'the original third own-pick record remains the source of YELLOW history after a swap');
 });
 
-test('28. RED can only swap with RED — an unclassified replacement for a RED player is rejected', () => {
+test('28. A RED player may swap with an unclassified replacement under the unrestricted-swap rule', () => {
   const { seasons, players } = classificationFixture();
-  const { AdminActions } = makeSandbox(seasons, players);
-  assert.throws(
-    () => AdminActions.commitSwap('s1', { participantId: 'p1', outgoingPlayerId: 'lebron', incomingPlayerId: 'greenPoolGuy' }),
-    /is RED — only another RED player may replace them/
-  );
+  const { AdminActions, LeagueData } = makeSandbox(seasons, players);
+  const result = AdminActions.commitSwap('s1', {
+    participantId: 'p1', outgoingPlayerId: 'lebron', incomingPlayerId: 'greenPoolGuy',
+  });
+  assert(result, 'classification mismatch does not block a swap');
 });
 
-test('29. YELLOW can only swap with YELLOW — a RED-pool replacement for a YELLOW player is rejected', () => {
+test('29. A YELLOW player may swap with a RED replacement under the unrestricted-swap rule', () => {
   const { seasons, players } = classificationFixture();
   const { AdminActions } = makeSandbox(seasons, players);
-  assert.throws(
-    () => AdminActions.commitSwap('s1', { participantId: 'p1', outgoingPlayerId: 'yellowGuy', incomingPlayerId: 'redPoolGuy' }),
-    /is YELLOW — only another YELLOW player may replace them/
-  );
+  const result = AdminActions.commitSwap('s1', {
+    participantId: 'p1', outgoingPlayerId: 'yellowGuy', incomingPlayerId: 'redPoolGuy',
+  });
+  assert(result, 'RED/YELLOW mismatch does not block a swap');
 });
 
 test('An unclassified (6th+ pick) player carries no RED/YELLOW restriction', () => {
@@ -428,17 +424,16 @@ test('31. classificationSourcePlayerId chaining still exists; baseClassification
   assert(/baseClassification/.test(src), 'the new baseClassification field must exist');
 });
 
-test('32. Joker/PINK classification does not destroy the underlying RED/YELLOW classification needed by swap rules', () => {
+test('32. Joker/PINK keeps its base classification while the unrestricted-swap rule permits a mismatch', () => {
   const { seasons, players } = classificationFixture();
   seasons.s1.currentRosters.p1[0].isJoker = true; // LeBron (RED) is currently p1's Joker -> displays PINK
   seasons.s1.currentRosters.p1[0].jokerPosition = 'SF';
-  const { AdminActions } = makeSandbox(seasons, players);
-  assert.throws(
-    () => AdminActions.commitSwap('s1', { participantId: 'p1', outgoingPlayerId: 'lebron', incomingPlayerId: 'greenPoolGuy' }),
-    /is RED — only another RED player may replace them/
-  );
-  const r = AdminActions.commitSwap('s1', { participantId: 'p1', outgoingPlayerId: 'lebron', incomingPlayerId: 'redPoolGuy' });
-  assert(r);
+  const { AdminActions, LeagueData } = makeSandbox(seasons, players);
+  assert.strictEqual(LeagueData.getCurrentRoster('s1', 'p1').find((entry) => entry.playerId === 'lebron').classification, 'PINK');
+  const result = AdminActions.commitSwap('s1', {
+    participantId: 'p1', outgoingPlayerId: 'lebron', incomingPlayerId: 'greenPoolGuy',
+  });
+  assert(result, 'classification mismatch remains permitted for a Joker-marked outgoing player');
 });
 
 // ═══════════════════════════════════════════════════════════════════════

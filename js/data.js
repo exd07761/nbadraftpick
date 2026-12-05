@@ -6,9 +6,8 @@
  * Write functions are clearly marked and called only from admin context,
  * behind the auth boundary in auth-boundary.js.
  *
- * Storage: Firestore, collection "league" doc "main" — see the
- * FirebaseSync module below. Requires js/firebase-config.js (Firebase SDK
- * init) to have already run before this file loads.
+ * Storage: Supabase public.league_state, id "main" — see SupabaseSync.
+ * Firebase Auth remains available for the admin identity bridge.
  */
 
 // ─── NBA Teams (static reference data) ───────────────────────────────────────
@@ -384,7 +383,7 @@ const MAX_BLUE_PLAYERS = 6;
 const MAX_FIRST_THREE_BLUE_TOTAL = 380;
 const MAX_FOURTH_BLUE_RATING = 99;
 const MAX_BLUE_DRAFT_PHASE1 = 3; // own picks 1-5: max Blue players
-const MAX_BLUE_DRAFT_PHASE2_ADDITIONAL = 5; // own picks 6-10: max ADDITIONAL Blue players (5 total max)
+const MAX_BLUE_DRAFT_PHASE2_ADDITIONAL = 2; // own picks 6-10: max ADDITIONAL Blue players (5 total max)
 const MAX_PLAYERS_PER_POSITION = 2;
 const MAX_ROSTER_SIZE = 10; // 5 core positions x 2 max — enforced at draft time too, not just Phase 5 transactions
 const POOL_TRADE_FEE = { green: 100, blue: 100 };
@@ -2044,187 +2043,10 @@ const SupabaseLiveNba2k27PoolCache = (() => {
   };
 })();
 
-// ─── Storage (Firestore-backed, single-document sync) ─────────────────────
-//
-// This app has always stored its entire state as one JSON blob under a
-// single key (localStorage key "nba2k_league"). To keep every existing
-// LeagueData/AdminActions function — and every view file that calls them —
-// completely unchanged, this replaces ONLY what's inside loadData()/
-// saveData() with a Firestore-backed in-memory cache, kept current by a
-// real-time onSnapshot listener. The single-JSON-document shape is
-// preserved exactly (collection "league", doc "main") rather than
-// splitting into Firestore subcollections, which would require touching
-// every read/write function individually for no real benefit at this data
-// size — see FIREBASE_SETUP.md.
-//
-// Bootstrap: index.html / admin.html must call `FirebaseSync.init()` and
-// wait for `FirebaseSync.ready` before any view renders (see admin.js /
-// public-router.js) — loadData() has nothing to return before the first
-// snapshot arrives.
-//
-// Concurrency note: saveData() always writes the FULL current document
-// (matching the app's existing "load, mutate in memory, save whole thing
-// back" pattern throughout AdminActions). Two admins saving at the same
-// moment is last-write-wins, same risk profile as the original
-// localStorage version had across browser tabs — acceptable for this
-// app's single-commissioner-at-a-time usage; flagged here rather than
-// silently shipped.
-
-const FirebaseSync = (() => {
-  let _cache = null; // latest known full data blob (or null before the first snapshot)
-  let _unsubscribe = null;
-  let _readyResolve;
-  const ready = new Promise((resolve) => { _readyResolve = resolve; });
-  const remoteChangeListeners = [];
-  // Tracks the in-flight fire-and-forget save() write, if any, so a caller
-  // that needs to sequence a second write after it (NBA2K27 auto-seed on
-  // season creation — see AdminSeasonsView) can explicitly wait for it to
-  // land instead of relying on implicit same-client write ordering. This is
-  // the *raw* docRef().set() promise (not the swallowed one save() reports
-  // through), so it rejects when the write actually fails — callers awaiting
-  // it via waitForPendingSave() find out whether the save succeeded, not
-  // just that it settled. save()'s own error reporting (console/toast)
-  // is attached to this same promise separately below, so a caller that
-  // never calls waitForPendingSave() still gets no unhandled-rejection
-  // warning — the promise already has a handler either way. Starts
-  // resolved so waiting before any save() has ever run is a no-op.
-  let _lastSavePromise = Promise.resolve();
-
-  function docRef() {
-    return firebase.firestore().collection("league").doc("main");
-  }
-
-  function init() {
-    if (_unsubscribe) return ready; // already initialized — safe to call more than once
-
-    try {
-      // Offline persistence: lets the app keep working (read-only, from the
-      // last-known cache) on a dropped connection. Non-fatal if it can't be
-      // enabled (e.g. private browsing, or already enabled in another tab
-      // without synchronizeTabs).
-      firebase.firestore().enablePersistence({ synchronizeTabs: true }).catch((err) => {
-        console.warn("[FirebaseSync] Offline persistence not enabled:", err.code || err);
-      });
-    } catch (e) {
-      // enablePersistence() throws if called more than once across the app's
-      // lifetime (e.g. hot reload during dev) — safe to ignore.
-    }
-
-    _unsubscribe = docRef().onSnapshot(
-      (snap) => {
-        const isFirstLoad = _cache === null;
-        if (snap.exists) {
-          _cache = snap.data();
-        } else {
-          // First-ever run against a brand-new Firestore project: seed the
-          // document so subsequent writes have something to merge into.
-          _cache = getDefaultData();
-          docRef().set(_cache).catch((e) =>
-            console.error("[FirebaseSync] Failed to seed initial document:", e)
-          );
-        }
-        if (isFirstLoad) {
-          _readyResolve();
-        } else if (!snap.metadata.hasPendingWrites) {
-          // hasPendingWrites is true for this tab's own optimistic write
-          // echoing back — skip those (already reflected locally) and only
-          // notify on changes that genuinely came from elsewhere (another
-          // admin, another device/tab), so the UI can refresh to show them.
-          remoteChangeListeners.forEach((fn) => {
-            try { fn(_cache); } catch (e) { console.error("[FirebaseSync] remote-change listener error:", e); }
-          });
-        }
-      },
-      (err) => {
-        console.error("[FirebaseSync] Firestore listener error:", err);
-        if (_cache === null) {
-          // Never got a first snapshot (offline with nothing cached yet, or
-          // a rules/permission problem) — fall back to empty local data so
-          // the app is at least usable rather than stuck on a loading screen.
-          _cache = getDefaultData();
-          _readyResolve();
-        }
-      }
-    );
-    return ready;
-  }
-
-  return {
-    ready,
-    init,
-    getCache() {
-      return _cache;
-    },
-    save(data) {
-      // Strip any LiveNba2k27PoolCache-sourced player before this ever
-      // reaches Firestore — see that module's comment above. `_cache` is
-      // set to the stripped version too, so it accurately reflects what
-      // is actually stored; loadData() re-merges the live cache back in
-      // on every read regardless, so this is invisible to every caller.
-      const toPersist = stripLiveNba2k27PoolPlayers(data);
-      _cache = toPersist; // optimistic local update, synchronous — see saveData() below
-      const writePromise = docRef().set(toPersist);
-      // Store the raw (un-swallowed) write promise so waitForPendingSave()
-      // can observe a real failure. Attaching this .catch() directly to
-      // writePromise (rather than deriving _lastSavePromise FROM a .catch()
-      // chain, as before) keeps save() itself fire-and-forget and its
-      // existing error reporting intact, while leaving writePromise's
-      // rejection visible to any other consumer — a rejected promise can
-      // have more than one handler attached; each one (this .catch(), and
-      // whatever waitForPendingSave() callers do with it) is notified
-      // independently, and attaching this one synchronously here is enough
-      // to prevent an unhandled-rejection warning even if nobody ever calls
-      // waitForPendingSave().
-      writePromise.catch((err) => {
-        console.error("[FirebaseSync] Cloud save failed:", err);
-        if (typeof showToast === "function") {
-          showToast("Saved locally, but the cloud sync failed — check your connection.", "error");
-        }
-      });
-      _lastSavePromise = writePromise;
-    },
-    /**
-     * Resolves once the most recently issued save() write has landed, or
-     * rejects with the underlying Firestore error if it failed (see
-     * save() above — the same rejection also drives its own toast/console
-     * reporting, independently). Does not resolve early for
-     * saveAndConfirm() calls, which already return their own awaitable
-     * promise directly to their caller. Additive only — no existing caller
-     * of save()/saveData() is changed; this just exposes a way for a NEW
-     * caller to opt into sequencing AND find out whether that prior save
-     * actually succeeded.
-     */
-    waitForPendingSave() {
-      return _lastSavePromise;
-    },
-    /**
-     * Additive, awaited variant of save() for operations where silently
-     * declaring success while a background write might still be failing
-     * is unacceptable (NBA2K27 season-seeding: up to ~700+ new player
-     * records in one document write, right before a live draft). Every
-     * other caller keeps using the existing fire-and-forget save() above
-     * completely unchanged — this is a new method, not a behavior change
-     * to it.
-     *
-     * Deliberately NOT optimistic, unlike save(): the local cache is
-     * only updated AFTER Firestore confirms the write. If the write
-     * rejects, `_cache` is left exactly as it was — no phantom
-     * unconfirmed data ever becomes visible to loadData()/getAllPlayers()
-     * /etc, and a subsequent unrelated save() elsewhere can never
-     * accidentally persist it forward.
-     */
-    saveAndConfirm(data) {
-      // Same strip-before-write as save() above.
-      const toPersist = stripLiveNba2k27PoolPlayers(data);
-      return docRef().set(toPersist).then(() => { _cache = toPersist; return data; });
-    },
-    onRemoteChange(fn) {
-      remoteChangeListeners.push(fn);
-    },
-  };
-})();
-const ActiveSync = window.USE_SUPABASE_SYNC ? SupabaseSync : FirebaseSync;
-
+// ─── Storage (Supabase-backed single-row sync) ────────────────────────────
+// All league state reads and writes use public.league_state (id = 'main').
+// SupabaseSync owns caching, Realtime invalidation, and CAS-protected RPC saves.
+const ActiveSync = SupabaseSync;
 
 function loadData(seasonId) {
   const cache = ActiveSync.getCache();
@@ -2261,7 +2083,11 @@ function loadData(seasonId) {
 }
 
 function saveData(data) {
-  ActiveSync.save(data);
+  // Live NBA2K27 pool entries are joined into season-scoped read snapshots
+  // from the dedicated relational pool. Keep those transient player rows out
+  // of the canonical league_state document; draft and roster records persist
+  // only their stable player IDs.
+  ActiveSync.save(stripLiveNba2k27PoolPlayers(data));
 }
 
 // ─── ID Generation ────────────────────────────────────────────────────────────

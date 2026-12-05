@@ -12,14 +12,12 @@
  *   - a SYNCHRONOUS throw from SupabaseLiveNba2k27PoolCache.ensureLoaded()
  *   - boot still completes in every case
  *   - no infinite retry (one request, one timer, however many events follow)
- *   - the legacy Firestore LiveNba2k27PoolCache preload is still there,
- *     still called once, and still non-fatal
- *   - boot performs no writes: the fake caches / FirebaseSync are Proxies that
+ *   - boot does not initialize or read Firestore
+ *   - boot performs no writes: the fake caches / ActiveSync are Proxies that
  *     record any call other than the ones boot is meant to make
  *
- * Background: bafcde3 moved loadData() to SupabaseLiveNba2k27PoolCache but
- * the boots kept preloading only the legacy Firestore cache, so a cold open
- * of any live-pool page saw no live players. See the boot comments.
+ * Background: bafcde3 moved live pool reads to Supabase and the Firebase
+ * runtime was retired; both application boots now preload through Supabase.
  */
 const fs = require('fs');
 const path = require('path');
@@ -31,11 +29,11 @@ const SRC = {
   admin: fs.readFileSync(path.join(root, 'js', 'admin.js'), 'utf8'),
 };
 const PUBLIC_VIEWS = ['HomeView', 'ScheduleView', 'StandingsView', 'PlayoffsView', 'PublicRosterView',
-  'PublicPlayersView', 'PublicDraftView', 'PublicNba2k27View', 'PublicRosterSimulatorView'];
+  'PublicPlayersView', 'PublicDraftView', 'PublicNba2k27View', 'PublicRosterSimulatorView', 'HallOfFameView'];
 const ADMIN_VIEWS = ['AdminSeasonsView', 'AdminParticipantsView', 'AdminPlayersView', 'AdminDraftOrderView',
   'AdminDraftView', 'AdminTeamAssignmentView', 'AdminRosterView', 'AdminScheduleView', 'AdminPlayoffsView',
   'AdminTradesView', 'AdminFinancialView', 'AdminBackupView', 'Nba2kImport', 'Nba2kDatabaseView',
-  'Nba2k27PoolView'];
+  'Nba2k27PoolView', 'AdminHallOfFameView'];
 
 // Any call boot is NOT expected to make is recorded here (writes, saves, retries...).
 function strictProxy(name, target, allowed, unexpected) {
@@ -48,7 +46,7 @@ function strictProxy(name, target, allowed, unexpected) {
   });
 }
 
-function makeEnv(kind, { supabase = 'resolve', firestore = 'resolve' } = {}) {
+function makeEnv(kind, { supabase = 'resolve' } = {}) {
   const c = { supabaseCalls: 0, firestoreCalls: 0, renders: [], errors: [], timers: [], remote: [], unexpected: [], bootError: null, finished: false };
   const els = {};
   const mkEl = (id) => ({
@@ -77,18 +75,15 @@ function makeEnv(kind, { supabase = 'resolve', firestore = 'resolve' } = {}) {
       return gate; // 'controlled'
     },
   };
-  const fsCache = {
-    ensureLoaded() { c.firestoreCalls++; return firestore === 'reject' ? Promise.reject(new Error('firestore boom')) : Promise.resolve({}); },
-  };
-  const firebaseSync = {
+  const activeSync = {
     init() { return Promise.resolve(); },
     onRemoteChange(fn) { c.remote.push(fn); },
   };
   const sandbox = {
     document,
-    FirebaseSync: strictProxy('FirebaseSync', firebaseSync, ['init', 'onRemoteChange'], c.unexpected),
-    LiveNba2k27PoolCache: strictProxy('LiveNba2k27PoolCache', fsCache, ['ensureLoaded'], c.unexpected),
+    ActiveSync: strictProxy('ActiveSync', activeSync, ['init', 'onRemoteChange'], c.unexpected),
     SupabaseLiveNba2k27PoolCache: strictProxy('SupabaseLiveNba2k27PoolCache', supa, ['ensureLoaded'], c.unexpected),
+    SupabaseClient: null,
     AuthBoundary: { ready: () => Promise.resolve(false), onAuthStateChanged() {}, login: async () => ({ ok: false }), logout: async () => {}, getCurrentUser: () => null },
     console: { error: (...a) => c.errors.push(a), log() {}, warn() {} },
     // fake timers: nothing runs until the test fires it, so the 8s bound is instant and deterministic
@@ -100,11 +95,12 @@ function makeEnv(kind, { supabase = 'resolve', firestore = 'resolve' } = {}) {
   (kind === 'public' ? PUBLIC_VIEWS : ADMIN_VIEWS).forEach((n) => { sandbox[n] = { render() { c.renders.push(n); } }; });
   vm.createContext(sandbox);
   vm.runInContext(SRC[kind], sandbox, { filename: kind === 'public' ? 'public-router.js' : 'admin.js' });
+  c.sandbox = sandbox;
   if (!handler) throw new Error('DOMContentLoaded handler was not registered');
   c.bootEl = document.getElementById('bootLoading');
   c.start = () => { c.bootPromise = handler(); c.bootPromise.then(() => { c.finished = true; }, (e) => { c.bootError = e; }); return c.bootPromise; };
   c.fireTimers = () => { let n = 0; c.timers.forEach((t) => { if (!t.fired) { t.fired = true; t.fn(); n++; } }); return n; };
-  c.bootComplete = () => c.finished && c.bootEl.classList.contains('hidden') && (kind !== 'public' || c.renders.includes('HomeView'));
+  c.bootComplete = () => c.finished && c.bootEl.classList.contains('hidden');
   return c;
 }
 
@@ -136,6 +132,7 @@ async function main() {
       if (kind === 'public') eq(c.renders.length, 0, 'no view may render before the pool settles');
       c.resolveSupabase({}); await flush();
       truthy(c.bootComplete(), 'boot completes once the pool settles');
+      if (kind === 'public') truthy(c.renders.length > 0, 'a public route renders after initialization');
       eq(c.supabaseCalls, 1, 'still exactly one request');
       eq(c.errors.length, 0, 'no errors logged');
       eq(c.fireTimers() >= 0, true);
@@ -184,18 +181,15 @@ async function main() {
         for (let i = 0; i < 5; i++) { c.fireTimers(); await flush(); c.remote.forEach((fn) => fn()); await flush(); }
         eq(c.supabaseCalls, 1, `${mode}: exactly one Supabase request ever`);
         eq(c.timers.length, 1, `${mode}: no retry/backoff timers were created`);
-        eq(c.firestoreCalls, 1, `${mode}: legacy preload not re-run`);
+        eq(c.firestoreCalls, 0, `${mode}: no Firestore preload`);
       }
     });
 
-    await check(`${kind}: legacy Firebase LiveNba2k27PoolCache preload is untouched — still called once, and its failure is still non-fatal with its original message`, async () => {
-      const ok = makeEnv(kind, { supabase: 'resolve' }); ok.start(); await flush();
-      eq(ok.firestoreCalls, 1, 'legacy preload still runs once');
-      const bad = makeEnv(kind, { supabase: 'resolve', firestore: 'reject' }); bad.start(); await flush();
-      truthy(bad.bootComplete(), 'boot completes even if the legacy preload fails');
-      const legacyMsg = bad.errors.filter((a) => String(a[0]).includes('Failed to load the live NBA2K27 pool'));
-      eq(legacyMsg.length, 1, 'original legacy error message still logged');
-      eq(bad.errors.filter((a) => String(a[0]).includes('Supabase')).length, 0, 'and it is not confused with the Supabase message');
+    await check(`${kind}: Firebase Firestore is not initialized or read during boot`, async () => {
+      const c = makeEnv(kind, { supabase: 'resolve' }); c.start(); await flush();
+      truthy(c.bootComplete(), 'boot completes after Supabase state and pool initialization');
+      eq(c.firestoreCalls, 0, 'no Firestore reads occur');
+      eq(vm.runInContext('typeof firebase', c.sandbox), 'undefined', 'no Firebase/Firestore global is required by boot');
     });
 
     await check(`${kind}: boot performs no writes — only ensureLoaded/init/onRemoteChange are ever called`, async () => {
@@ -204,16 +198,16 @@ async function main() {
         if (mode === 'controlled') { c.resolveSupabase({}); await flush(); }
         if (mode === 'hang') { c.fireTimers(); await flush(); }
         c.remote.forEach((fn) => fn()); await flush();
-        eq(JSON.stringify(c.unexpected), '[]', `${mode}: unexpected calls on FirebaseSync / caches (save, set, update, delete, ...)`);
+        eq(JSON.stringify(c.unexpected), '[]', `${mode}: unexpected calls on SupabaseSync / caches (save, set, update, delete, ...)`);
       }
     });
 
-    await check(`${kind}: source shape — both preloads sit in the ONE existing Promise.all; hardened pattern present`, async () => {
+    await check(`${kind}: source shape — Supabase pool preload is bounded inside the boot Promise.all`, async () => {
       const src = SRC[kind];
       eq((src.match(/Promise\.all\(/g) || []).length, 1, 'exactly one boot Promise.all');
       const start = src.indexOf('await Promise.all([');
       const block = src.slice(start, src.indexOf('  ]);', start));
-      eq((block.match(/(?<![A-Za-z])LiveNba2k27PoolCache\.ensureLoaded\(\)\.catch/g) || []).length, 1, 'legacy Firestore preload still present, once');
+      eq((block.match(/(?<![A-Za-z])LiveNba2k27PoolCache\.ensureLoaded\(\)\.catch/g) || []).length, 0, 'no legacy Firestore preload');
       truthy(/Promise\.race\(\[\s*Promise\.resolve\(\)\.then\(\(\) => SupabaseLiveNba2k27PoolCache\.ensureLoaded\(\)\),\s*new Promise\(\(resolve\) => setTimeout\(resolve, 8000\)\),\s*\]\)\.catch\(/.test(block),
         'Promise.race([Promise.resolve().then(() => SupabaseLiveNba2k27PoolCache.ensureLoaded()), 8000ms timeout]).catch(...) is inside the same Promise.all');
     });
