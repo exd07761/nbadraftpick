@@ -22,6 +22,7 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
 const { execFileSync } = require('child_process');
 
 const srcPath = path.join(__dirname, '..', 'js', 'views', 'nba2k27.js');
@@ -135,6 +136,7 @@ function makeSandbox(opts = {}) {
     firebase: { firestore: firestoreFn },
   };
   vm.createContext(sandbox);
+  sandbox.SupabaseSync = createSupabaseSyncFixture();
   vm.runInContext(sharedUtilsSrc, sandbox, { filename: 'shared-utils.js' });
   vm.runInContext(src, sandbox, { filename: 'nba2k27.js' });
   vm.runInContext('this.PublicNba2k27View = PublicNba2k27View;', sandbox, { filename: 'export.js' });
@@ -204,7 +206,7 @@ console.log('Phase 11 tests');
 
 // Strip the file's own doc comments before static-analysis checks below —
 // the header comment intentionally *mentions* AdminActions/AuthBoundary/
-// FirebaseSync/.set(/etc. in prose, explaining what this file does NOT
+// SupabaseSync/.set(/etc. in prose, explaining what this file does NOT
 // do; only the executable code matters for these checks.
 const srcCodeOnly = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
 
@@ -214,8 +216,8 @@ const srcCodeOnly = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, ''
 (async () => {
   await check('source never references AdminActions', () => assertTruthy(!/AdminActions/.test(srcCodeOnly)));
   await check('source never references AuthBoundary', () => assertTruthy(!/AuthBoundary/.test(srcCodeOnly)));
-  await check('source never references FirebaseSync or LeagueData', () => {
-    assertTruthy(!/FirebaseSync/.test(srcCodeOnly));
+  await check('source never references SupabaseSync or LeagueData', () => {
+    assertTruthy(!/SupabaseSync/.test(srcCodeOnly));
     assertTruthy(!/LeagueData/.test(srcCodeOnly));
   });
   await check('source never calls a Firestore write method', () => {

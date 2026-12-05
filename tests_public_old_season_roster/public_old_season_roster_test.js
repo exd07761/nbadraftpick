@@ -27,6 +27,7 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
 
 const dataJsPath = path.join(__dirname, '..', 'js', 'data.js');
 const sharedUtilsPath = path.join(__dirname, '..', 'js', 'shared-utils.js');
@@ -73,20 +74,21 @@ function makeSandbox() {
     showToast: () => {},
   };
   vm.createContext(sandbox);
+  sandbox.SupabaseSync = createSupabaseSyncFixture();
   vm.runInContext(dataSrc, sandbox, { filename: 'data.js' });
   vm.runInContext(sharedUtilsSrc, sandbox, { filename: 'shared-utils.js' });
   vm.runInContext(rosterViewSrc, sandbox, { filename: 'roster.js' });
   vm.runInContext(
     'this.LeagueData = LeagueData; this.AdminActions = AdminActions; ' +
-    'this.FirebaseSync = FirebaseSync; this.getDefaultData = getDefaultData; ' +
+    'this.SupabaseSync = SupabaseSync; this.getDefaultData = getDefaultData; ' +
     'this.PublicRosterView = PublicRosterView;',
     sandbox, { filename: 'export.js' }
   );
 
   let cache = sandbox.getDefaultData();
   let writeCount = 0;
-  sandbox.FirebaseSync.getCache = () => cache;
-  sandbox.FirebaseSync.save = (data) => { cache = data; writeCount++; };
+  sandbox.SupabaseSync.getCache = () => cache;
+  sandbox.SupabaseSync.save = (data) => { cache = data; writeCount++; };
   sandbox._getWriteCount = () => writeCount;
   sandbox._resetWriteCount = () => { writeCount = 0; };
   return sandbox;
@@ -148,7 +150,7 @@ const pBravo2 = AdminActions.addPlayer({ name: 'Bravo Two', position: 'SG', over
 const pIncoming = AdminActions.addPlayer({ name: 'Traded-In Player', position: 'PG', overall: 85, pool: 'green' });
 
 {
-  const cache = sandbox.FirebaseSync.getCache();
+  const cache = sandbox.SupabaseSync.getCache();
   const s = cache.seasons[seasonA.id];
   s.playerDraftPicks = [
     { round: 1, pick: 1, participantId: teamA1.id, playerId: pAlpha1.id },
@@ -157,7 +159,7 @@ const pIncoming = AdminActions.addPlayer({ name: 'Traded-In Player', position: '
     { round: 2, pick: 2, participantId: teamA2.id, playerId: pBravo2.id },
   ];
   s.draftComplete = true;
-  sandbox.FirebaseSync.save(cache);
+  sandbox.SupabaseSync.save(cache);
 }
 AdminActions.initializeRostersFromDraft(seasonA.id);
 AdminActions.assignNBATeam(seasonA.id, teamA1.id, 'LAL');
@@ -179,7 +181,7 @@ const pDelta1 = AdminActions.addPlayer({ name: 'Delta One', position: 'C', overa
 const pDelta2 = AdminActions.addPlayer({ name: 'Delta Two', position: 'SG', overall: 81, pool: 'green' });
 
 {
-  const cache = sandbox.FirebaseSync.getCache();
+  const cache = sandbox.SupabaseSync.getCache();
   const s = cache.seasons[seasonB.id];
   s.playerDraftPicks = [
     { round: 1, pick: 1, participantId: teamB1.id, playerId: pCharlie1.id },
@@ -188,7 +190,7 @@ const pDelta2 = AdminActions.addPlayer({ name: 'Delta Two', position: 'SG', over
     { round: 2, pick: 2, participantId: teamB2.id, playerId: pDelta2.id },
   ];
   s.draftComplete = true;
-  sandbox.FirebaseSync.save(cache);
+  sandbox.SupabaseSync.save(cache);
 }
 AdminActions.initializeRostersFromDraft(seasonB.id);
 AdminActions.assignNBATeam(seasonB.id, teamB1.id, 'MIA');
@@ -314,7 +316,7 @@ check('10. Rendering / selecting the old season performs no writes (read-only)',
   PublicRosterView.render(container);
   container._selectStub.trigger('change', { target: { value: seasonA.id } });
   container._selectStub.trigger('change', { target: { value: seasonB.id } });
-  assertEqual(sandbox._getWriteCount(), 0, 'no FirebaseSync.save() call should happen from rendering or switching seasons');
+  assertEqual(sandbox._getWriteCount(), 0, 'no SupabaseSync.save() call should happen from rendering or switching seasons');
 });
 
 // ─── Data-layer confirmation: old season's data is untouched by any of ───
@@ -322,7 +324,7 @@ check('10. Rendering / selecting the old season performs no writes (read-only)',
 // participants, nbaTeamAssignments, or currentSeasonId beyond the explicit
 // AdminActions setup calls at the top of this file).
 check('11. Season A itself was never mutated by any render/selection above', () => {
-  const cache = sandbox.FirebaseSync.getCache();
+  const cache = sandbox.SupabaseSync.getCache();
   const sA = cache.seasons[seasonA.id];
   assertEqual(Object.keys(sA.participants).length, 2);
   assertEqual(sA.currentRosters[teamA1.id].length, 2);

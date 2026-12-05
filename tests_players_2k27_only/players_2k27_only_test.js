@@ -28,6 +28,7 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
 const assert = require('assert');
 const { JSDOM } = require('jsdom');
 
@@ -154,6 +155,7 @@ function makeEnv(opts = {}) {
   window.normalizePlayerName = (n) => String(n || '').trim().toLowerCase();
 
   vm.createContext(window);
+  window.SupabaseSync = createSupabaseSyncFixture();
   vm.runInContext(dataSrc, window, { filename: 'data.js' });
   vm.runInContext(sharedUtilsSrc, window, { filename: 'shared-utils.js' });
   window.toasts = [];
@@ -161,13 +163,13 @@ function makeEnv(opts = {}) {
   vm.runInContext(dbSrc, window, { filename: 'nba2k-database.js' });
   vm.runInContext(playersViewSrc, window, { filename: 'players.js' });
   vm.runInContext(
-    'this.FirebaseSync = FirebaseSync; this.LeagueData = LeagueData; ' +
+    'this.SupabaseSync = SupabaseSync; this.LeagueData = LeagueData; ' +
     'this.AdminActions = AdminActions; this.AdminPlayersView = AdminPlayersView; ' +
     'this.Nba2k27PoolView = Nba2k27PoolView; this.Nba2kDatabaseView = Nba2kDatabaseView;',
     window,
     { filename: 'export.js' }
   );
-  window.FirebaseSync.init();
+  window.SupabaseSync.init();
 
   const container = document.getElementById('adminViewContainer');
   window.AdminApp = {

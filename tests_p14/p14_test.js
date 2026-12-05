@@ -15,6 +15,7 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
 
 const src = fs.readFileSync(path.join(__dirname, '..', 'js', 'admin', 'nba2k-import.js'), 'utf8');
 
@@ -89,6 +90,7 @@ function makeSandbox() {
     },
   };
   vm.createContext(sandbox);
+  sandbox.SupabaseSync = createSupabaseSyncFixture();
   vm.runInContext(src, sandbox, { filename: 'nba2k-import.js' });
   vm.runInContext('this.Nba2kImport = Nba2kImport;', sandbox, { filename: 'export.js' });
   return { sandbox, nba2kPlayersDocs, nba2k27Docs, leagueMainWrites, nba2k27PoolReads, nba2k27PoolWrites };

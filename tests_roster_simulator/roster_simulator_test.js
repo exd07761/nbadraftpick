@@ -9,7 +9,7 @@
  * Same vm-sandbox pattern as tests_public_old_season_roster: the REAL
  * js/data.js + js/shared-utils.js + the view are loaded into one context,
  * a realistic season is built through the real AdminActions, and every
- * write path (FirebaseSync.save / saveAndConfirm / the raw Firestore
+ * write path (SupabaseSync.save / saveAndConfirm / the raw Firestore
  * `set`) is instrumented so "no database writes" is measured, not assumed.
  *
  * Fixture (see below): Alpha has a full 6-player roster with RED, YELLOW,
@@ -20,6 +20,7 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
 
 const root = path.join(__dirname, '..');
 const dataSrc = fs.readFileSync(path.join(root, 'js', 'data.js'), 'utf8');
@@ -70,12 +71,13 @@ function makeSandbox() {
     showToast: () => {},
   };
   vm.createContext(sandbox);
+  sandbox.SupabaseSync = createSupabaseSyncFixture();
   vm.runInContext(dataSrc, sandbox, { filename: 'data.js' });
   vm.runInContext(sharedUtilsSrc, sandbox, { filename: 'shared-utils.js' });
   vm.runInContext(simSrc, sandbox, { filename: 'roster-simulator.js' });
   vm.runInContext(
     'this.LeagueData = LeagueData; this.AdminActions = AdminActions; ' +
-    'this.FirebaseSync = FirebaseSync; this.getDefaultData = getDefaultData; ' +
+    'this.SupabaseSync = SupabaseSync; this.getDefaultData = getDefaultData; ' +
     'this.PublicRosterSimulatorView = PublicRosterSimulatorView; ' +
     'this.classificationBadge = classificationBadge; ' +
     'this.validateRatingCap = validateRatingCap; this.getEffectivePosition = getEffectivePosition; ' +
@@ -84,9 +86,9 @@ function makeSandbox() {
   );
 
   let cache = sandbox.getDefaultData();
-  sandbox.FirebaseSync.getCache = () => cache;
-  sandbox.FirebaseSync.save = (data) => { cache = data; counters.save++; };
-  sandbox.FirebaseSync.saveAndConfirm = (data) => { counters.saveAndConfirm++; return Promise.resolve(data); };
+  sandbox.SupabaseSync.getCache = () => cache;
+  sandbox.SupabaseSync.save = (data) => { cache = data; counters.save++; };
+  sandbox.SupabaseSync.saveAndConfirm = (data) => { counters.saveAndConfirm++; return Promise.resolve(data); };
   sandbox._counters = counters;
   sandbox._cacheJson = () => JSON.stringify(cache);
   return sandbox;
@@ -104,9 +106,9 @@ function buildBudgetEnv({ cap } = {}) {
   const roster = ovrs.map((o, i) => A.addPlayer({ name: `Budget ${i + 1}`, position: POS[i % 5], overall: o, pool: 'green' }));
   const pool = {};
   [50, 60, 78, 89, 92, 93, 94, 99].forEach((o) => { pool[o] = A.addPlayer({ name: `Pool ${o}`, position: POS[o % 5], overall: o, pool: 'green' }); });
-  { const cache = b.FirebaseSync.getCache(); const st = cache.seasons[sid];
+  { const cache = b.SupabaseSync.getCache(); const st = cache.seasons[sid];
     st.playerDraftPicks = roster.map((p, i) => ({ round: i + 1, pick: 1, participantId: m.id, playerId: p.id }));
-    st.playerDraftOrder = [m.id]; st.draftComplete = true; b.FirebaseSync.save(cache); }
+    st.playerDraftOrder = [m.id]; st.draftComplete = true; b.SupabaseSync.save(cache); }
   A.initializeRostersFromDraft(sid); A.assignNBATeam(sid, m.id, 'LAL'); A.setCurrentSeason(sid);
   if (cap) A.setRatingCap(sid, cap);
   b._counters.rawSet = b._counters.save = b._counters.saveAndConfirm = 0;      // instrument from here on
@@ -146,7 +148,7 @@ function assertThrows(fn, msg) {
 console.log('Roster Simulator (Phase 1) tests:');
 
 const sandbox = makeSandbox();
-const { AdminActions, LeagueData, PublicRosterSimulatorView: sim, FirebaseSync, classificationBadge } = sandbox;
+const { AdminActions, LeagueData, PublicRosterSimulatorView: sim, SupabaseSync, classificationBadge } = sandbox;
 
 // ─── Fixture ─────────────────────────────────────────────────────────────
 const season = AdminActions.createSeason('Simulator Season');
@@ -177,7 +179,7 @@ const P_WHITE = mk('Pool Classic', 'C', 80, 'white');
 const P_XSS = mk('<img src=x onerror=alert(1)>', 'SG', 77, 'green');
 
 {
-  const cache = FirebaseSync.getCache();
+  const cache = SupabaseSync.getCache();
   const s = cache.seasons[seasonId];
   s.playerDraftPicks = [
     { round: 1, pick: 1, participantId: alpha.id, playerId: A1.id },
@@ -193,7 +195,7 @@ const P_XSS = mk('<img src=x onerror=alert(1)>', 'SG', 77, 'green');
   ];
   s.playerDraftOrder = [alpha.id, bravo.id, charlie.id];
   s.draftComplete = true;
-  FirebaseSync.save(cache);
+  SupabaseSync.save(cache);
 }
 AdminActions.initializeRostersFromDraft(seasonId);
 AdminActions.assignNBATeam(seasonId, alpha.id, 'LAL');
@@ -557,8 +559,8 @@ check('10. Zero writes across every write path during a full simulator session',
   c.root.fire('change', { target: { id: 'rsimPickerPool', value: 'blue' } });
   c.root.fire('click', { target: el('pick-player', { playerId: P_BLUE_STAR.id }) });
   c.root.fire('click', { target: el('reset') });
-  assertEqual(sandbox._counters.save, 0, 'FirebaseSync.save calls');
-  assertEqual(sandbox._counters.saveAndConfirm, 0, 'FirebaseSync.saveAndConfirm calls');
+  assertEqual(sandbox._counters.save, 0, 'SupabaseSync.save calls');
+  assertEqual(sandbox._counters.saveAndConfirm, 0, 'SupabaseSync.saveAndConfirm calls');
   assertEqual(sandbox._counters.rawSet, 0, 'raw Firestore set() calls');
 });
 
@@ -566,7 +568,7 @@ check('10b. Static guard: the simulator source references no write/persistence A
   // `byId.set(` is a local in-memory JS Map (candidate de-dupe in _buildCandidates), not a
   // Firestore/Supabase write, so it is the one `.set(` allowed; any other `.set(` still fails.
   const code = simSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '').replace(/\bbyId\.set\(/g, '');
-  ['AdminActions', 'FirebaseSync', 'saveData', 'saveAndConfirm', '.set(', '.update(', '.insert(', '.upsert(',
+  ['AdminActions', 'SupabaseSync', 'saveData', 'saveAndConfirm', '.set(', '.update(', '.insert(', '.upsert(',
     '.delete(', 'firebase.', 'Supabase', 'supabase', 'fetch(', 'XMLHttpRequest', 'localStorage', 'sessionStorage']
     .forEach((bad) => assertFalsy(code.includes(bad), `simulator source must not contain ${bad}`));
 });
@@ -700,7 +702,7 @@ check('S3. Manager select survives a re-render (e.g. the router\'s remote-change
   sim.selectManager(alpha.id);
   sim.removeAt(1);
   sim.render(c);
-  sim.render(c); // router re-renders on FirebaseSync remote changes
+  sim.render(c); // router re-renders on SupabaseSync remote changes
   assertEqual(sim._participantId, alpha.id);
   assertEqual(sim._after[1].player, null, 'the simulation survives a re-render');
   sim.reset();
@@ -1023,7 +1025,7 @@ check('R1. If the real roster changes mid-simulation, BEFORE follows the truth a
   assertIncludes(c.innerHTML, 'Open slot — removed Alpha Three');
   // an admin swaps a player out (this write is the TEST's, via AdminActions, not the simulator's)
   AdminActions.manualReplacePlayerOnRoster(seasonId, alpha.id, A6.id, P_WHITE.id);
-  sim.render(c); // what the router does on FirebaseSync.onRemoteChange
+  sim.render(c); // what the router does on SupabaseSync.onRemoteChange
   assertTruthy(sim._before.some((e) => e.playerId === P_WHITE.id), 'BEFORE reflects the new real roster');
   assertFalsy(sim._before.some((e) => e.playerId === A6.id));
   assertJsonEqual(sim._after, sim._before, 'AFTER was reset to the new truth');

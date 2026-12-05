@@ -27,6 +27,7 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
 const { execFileSync } = require('child_process');
 
 const srcPath = path.join(__dirname, '..', 'js', 'admin', 'nba2k-database.js');
@@ -156,6 +157,7 @@ function makeSandbox(opts = {}) {
     },
   };
   vm.createContext(sandbox);
+  sandbox.SupabaseSync = createSupabaseSyncFixture();
   vm.runInContext(sharedUtilsSrc, sandbox, { filename: 'shared-utils.js' });
   vm.runInContext(src, sandbox, { filename: 'nba2k-database.js' });
   vm.runInContext(

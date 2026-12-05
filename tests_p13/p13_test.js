@@ -13,6 +13,7 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
 
 const dbSrc = fs.readFileSync(path.join(__dirname, '..', 'js', 'admin', 'nba2k-database.js'), 'utf8');
 const publicSrc = fs.readFileSync(path.join(__dirname, '..', 'js', 'views', 'nba2k27.js'), 'utf8');
@@ -113,6 +114,7 @@ function makeAdminSandbox() {
   };
   sandbox.firebase.firestore.FieldValue = { delete: () => 'DELETE_SENTINEL' };
   vm.createContext(sandbox);
+  sandbox.SupabaseSync = createSupabaseSyncFixture();
   vm.runInContext(sharedUtilsSrc, sandbox, { filename: 'shared-utils.js' });
   vm.runInContext(dbSrc, sandbox, { filename: 'nba2k-database.js' });
   vm.runInContext('this.Nba2k27PoolView = Nba2k27PoolView;', sandbox, { filename: 'export.js' });
@@ -148,6 +150,7 @@ function makePublicSandbox() {
   };
   sandbox.firebase.firestore.FieldPath = { documentId: () => '__ID__' };
   vm.createContext(sandbox);
+  sandbox.SupabaseSync = createSupabaseSyncFixture();
   vm.runInContext(sharedUtilsSrc, sandbox, { filename: 'shared-utils.js' });
   vm.runInContext(publicSrc, sandbox, { filename: 'nba2k27.js' });
   vm.runInContext('this.PublicNba2k27View = PublicNba2k27View;', sandbox, { filename: 'export.js' });
