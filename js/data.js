@@ -2083,7 +2083,11 @@ function loadData(seasonId) {
 }
 
 function saveData(data) {
-  ActiveSync.save(data);
+  // Live NBA2K27 pool entries are joined into season-scoped read snapshots
+  // from the dedicated relational pool. Keep those transient player rows out
+  // of the canonical league_state document; draft and roster records persist
+  // only their stable player IDs.
+  ActiveSync.save(stripLiveNba2k27PoolPlayers(data));
 }
 
 // ─── ID Generation ────────────────────────────────────────────────────────────
