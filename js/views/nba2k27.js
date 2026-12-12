@@ -1,7 +1,12 @@
 /**
  * views/nba2k27.js — Phase 11: Public, read-only NBA 2K27 Player View.
  *
- * PURPOSE
+ * CURRENT RUNTIME
+ * Public read-only NBA 2K27 player view. It loads the pool and selected
+ * player rows through `SupabaseReadsNba2k27`; public access is governed
+ * by Supabase grants and RLS. The view does not write data.
+ *
+ * HISTORICAL PURPOSE (initial Firestore implementation)
  * Lets league participants browse and inspect NBA2K player data for
  * players currently selected in the NBA 2K27 pool (Phase 7/10), ahead of
  * the eventual 2K27 draft/migration. Entirely VIEW-ONLY — see "READ-ONLY
@@ -20,23 +25,18 @@
  *   IS the real, current, Phase 2–10 admin NBA2K module and remains the
  *   authoritative reference for the field names/behavior this file
  *   mirrors on the public side.
- * - `nba2k_players` and `nba2k27_pool` are ordinary top-level Firestore
- *   collections, completely separate from `league/main` (the single
- *   document `FirebaseSync`/`LeagueData` — data.js — read/write for
- *   every S4 Draft Pool feature). This file never touches `LeagueData`,
- *   `FirebaseSync`, or `league/main` in any way.
- * - The public site (index.html) has no Firebase Auth integration at
- *   all — confirmed in index.html's own script-loading comment ("Public
- *   site: read-only, no auth SDK piece needed here"). The existing rule
- *   `nba2k_players: allow read, write: if request.auth != null` (see
- *   js/admin/nba2k-database.js's own header) therefore genuinely blocks
- *   ALL public reads of that collection today, including this file's.
+ * - Before the Supabase cutover, `nba2k_players` and `nba2k27_pool` were
+ *   top-level Firestore collections, separate from `league/main`. This
+ *   view did not use `LeagueData`, `FirebaseSync`, or `league/main`.
+ * - At that time, the public site had no Firebase Auth integration and
+ *   the Firestore rule blocked public reads. This described the old
+ *   runtime only; it is superseded by Supabase RLS.
  *
- * PUBLIC DATA ARCHITECTURE (the central design decision of this phase)
+ * HISTORICAL PUBLIC DATA ARCHITECTURE (pre-Supabase cutover)
  * The brief's "Option A" — expose only the players currently selected
  * for 2K27, keep the full admin source collection protected — is
- * implemented WITHOUT a new collection and WITHOUT any new write path,
- * via a security-RULE-level join instead of a data-mirroring one:
+ * was implemented WITHOUT a new collection and WITHOUT any new write path,
+ * via a Firestore security-rule join instead of a data-mirroring one:
  *
  *   match /nba2k27_pool/{slug} {
  *     allow read: if true;                    // no sensitive fields — see below
@@ -50,13 +50,13 @@
  *     allow write: if request.auth != null;   // UNCHANGED from Phase 1
  *   }
  *
- * Why this, over a mirrored public collection: a mirror would need every
+ * Historical rationale for that design: a mirror would need every
  * Phase 7 (individual add) and Phase 10 (bulk initialize) write path to
  * ALSO write a public copy of the full player record on every add/
  * correct, which the brief explicitly asks to leave "exactly" preserved
  * — and a stale mirror is exactly how "Phase 6 position correction must
  * appear publicly" (a hard requirement below) would silently break. The
- * rule-level join instead always reads the live `nba2k_players` document
+ * rule-level join instead read the live `nba2k_players` document
  * — so a Phase 6 position edit is visible here immediately — while an
  * unselected player's document stays completely inaccessible to any
  * public request, with ZERO changes to any existing admin write path.
@@ -67,25 +67,19 @@
  * selected, for this pool, as of this timestamp," which is exactly the
  * information this whole feature exists to surface publicly anyway.
  *
- * `firestore.rules` is NOT tracked in this repository (confirmed by
- * inspection, same finding as every prior NBA2K phase's audit) — per
- * the Phase 11 brief, this file therefore does NOT invent a rules file.
- * The rule above must be applied by hand in the Firebase Console before
- * this feature can actually return data in production. Until it is,
- * every read below fails closed (see `_ensureLoaded`/`_loadError`) and
- * the page shows an explanatory empty state — it never crashes and
- * never falls back to guessing at data.
+ * `firestore.rules` is not the current authorization boundary. The
+ * manual Firebase Console instruction from the original implementation
+ * is obsolete after the Supabase cutover; current reads are controlled
+ * by Supabase RLS.
  *
  * READ-ONLY GUARANTEE
- * This file contains NO `.set(`, `.update(`, `.delete(`, `.add(`, or
- * batch/write call of any kind, and never references `AdminActions`,
- * `AuthBoundary`, or `FirebaseSync.save`. It only ever calls `.get()`
- * on `nba2k27_pool` and `nba2k_players`. Clicking "View Player",
- * opening/closing the detail modal, and searching/filtering/sorting all
- * operate purely on the in-memory cache built once per page load — none
- * of them touch Firestore again afterward.
+ * This view performs no writes and never references `AdminActions`,
+ * `AuthBoundary`, or `FirebaseSync.save`. It loads data through
+ * `SupabaseReadsNba2k27`. Clicking "View Player", opening/closing the
+ * detail modal, and searching/filtering/sorting operate on the in-memory
+ * cache built once per page load; they make no additional backend reads.
  *
- * PERFORMANCE / LOAD PATTERN
+ * HISTORICAL PERFORMANCE / LOAD PATTERN (Firestore implementation)
  * One `.get()` on the (typically small) `nba2k27_pool` collection, then
  * the corresponding `nba2k_players` documents ONLY — never the full
  * ~1,757-player source collection — fetched via chunked `where(
@@ -305,11 +299,10 @@ const PublicNba2k27View = {
     if (document.body.contains(container)) this._renderShell(container);
   },
 
-  // Read-only. Phase 8.4: sourced from Supabase via
-  // SupabaseReadsNba2k27 (js/supabase-reads-nba2k27.js) instead of
-  // Firestore — the pool table once, then nba2k_players fetched ONLY for
-  // the slugs that returned. Chunking and per-chunk fault-tolerance are
-  // now the shared module's concern; see its own header for why the old
+  // Read-only. Sourced from Supabase via SupabaseReadsNba2k27
+  // (js/supabase-reads-nba2k27.js): the pool table once, then
+  // nba2k_players fetched only for returned slugs. Chunking and
+  // per-page fault-tolerance are handled by the shared module; the old
   // 10-per-chunk Firestore `in`-query limit no longer applies, and why
   // the permission-denied/generic-error distinction below is simplified
   // to one outcome (a Postgres RLS read-denial returns an empty result,
@@ -713,7 +706,7 @@ const PublicNba2k27View = {
 
     // Other players sharing this variant group, if any — read entirely
     // from the already-loaded, already-joined `_buildRows()` cache, so
-    // this never issues an extra Firestore query (see the file's own
+    // this never issues an extra Supabase/backend query (see the file's own
     // performance-fix header: no N+1 pattern is introduced here).
     const variantSiblings = row.variantGroupId
       ? this._buildRows().filter(r => r.slug !== row.slug && r.variantGroupId === row.variantGroupId && !r.orphan)

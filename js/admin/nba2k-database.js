@@ -3,7 +3,7 @@
  * (Phase 2: browse/search/filter/detail. Phase 3: promote-to-Draft-Pool.)
  *
  * PHASE C2 UPDATE: the Phase 3 "Add to Draft Pool" promotion feature
- * described in the "SCOPE (Phase 3 — new)" section just below has been
+ * described in the historical Phase 3 section just below has been
  * RETIRED — `_renderPromotionSection()`, `_bindPromotionEvents()`,
  * `_findNameConflict()`, and the legacy `nba2kPoolForTeamType()` pool
  * mapping are gone, and `_openDetail()` no longer renders or binds that
@@ -14,23 +14,29 @@
  * `_findPromotedEntry()` was also kept, because Position Management
  * (Phase 6, below) still uses it for a read-only status line.
  *
- * PURPOSE
- * Admin-only view over the `nba2k_players` Firestore collection created in
- * Phase 1. Phase 2 made this a read-only "scouting database" browser.
- * Phase 3 adds exactly one write path: promoting a selected NBA2K player
+ * CURRENT RUNTIME
+ * Admin-only NBA2K data browser. Reads use Supabase query modules for
+ * `nba2k_players` and `nba2k27_pool`; mutations use commissioner-authorized
+ * Supabase RPCs. Firebase Auth remains the identity provider, but this
+ * module does not use Firestore.
+ *
+ * HISTORICAL PURPOSE (pre-Supabase cutover)
+ * This began as an admin-only view over the `nba2k_players` Firestore
+ * collection created in Phase 1. Phase 2 made it a read-only "scouting database" browser.
+ * Historically, Phase 3 added one write path: promoting a selected NBA2K player
  * into the EXISTING Draft Pool player system (`league/main.players`) via
  * the existing `AdminActions.addPlayer()` — this file never writes to
  * `nba2k_players` itself, and never writes to `league/main` except
  * through that one existing, unmodified write pathway.
  *
- * SCOPE (Phase 2 — unchanged)
+ * HISTORICAL SCOPE (Phase 2 — pre-cutover)
  * - Load all `nba2k_players` docs once per admin session (module-level
  *   cache), then search/filter/sort entirely client-side. No Firestore
  *   read is issued per keystroke or per filter change.
- * - Firestore is the only nba2k_players data source — the original JSON
+ * - Firestore was the only nba2k_players data source — the original JSON
  *   file is never touched here (that was Phase 1's import-only input).
  *
- * SCOPE (Phase 3 — new)
+ * HISTORICAL SCOPE (Phase 3 — pre-cutover)
  * - "Add to Draft Pool" section at the bottom of the player detail view.
  * - Requires the commissioner to explicitly pick ONE position (from the
  *   player's `positions` array — never auto-selected) and ONE pool
@@ -51,7 +57,7 @@
  *   mirrors that existing behavior exactly rather than inventing new
  *   validation the rest of the app doesn't otherwise apply at add-time.
  *
- * ARCHITECTURE NOTE: all `nba2k_players` Firestore access stays
+ * HISTORICAL ARCHITECTURE NOTE: all `nba2k_players` Firestore access stayed
  * self-contained in this file (see Phase 2 rationale below). The Phase 3
  * promotion write goes through the existing, shared `AdminActions`/
  * `LeagueData` globals from data.js — the same objects every other admin
@@ -62,10 +68,9 @@
  * `undefined` for every pre-existing player exactly like `variantGroup`
  * already is when omitted.
  *
- * `LeagueData.getAllPlayers()` reads from `FirebaseSync`'s live, already
- * real-time-synced local cache (see data.js) — it is a synchronous,
- * no-network call, and `FirebaseSync.save()` updates that cache
- * optimistically before the Firestore write even resolves. That means
+ * Before the Supabase cutover, `LeagueData.getAllPlayers()` read from
+ * `FirebaseSync`'s live, already real-time-synced local cache (see data.js).
+ * That meant
  * every promo-status check in this file (open detail, row status pill,
  * pre-write re-check) is always working off current data with zero
  * extra fetches and zero artificial delays after a write.
@@ -75,12 +80,12 @@
  * intentionally admin-only, so its reads stay local to this file rather
  * than living on that shared object.
  *
- * Firestore rule this depends on (unchanged by this file):
+ * Historical Firestore rule (not the current authorization boundary):
  *   match /nba2k_players/{slug} {
  *     allow read, write: if request.auth != null;
  *   }
  *
- * SCOPE (Phase 4 — new)
+ * HISTORICAL SCOPE (Phase 4 — pre-cutover)
  * The `nba2k_players` collection now holds all three source categories
  * (`curr`/`class`/`allt`, ~1,757 docs total instead of just the 528
  * `curr` ones) — this file's Firestore read is completely unchanged (it
@@ -97,7 +102,7 @@
  * regardless of category, exactly as before. (Phase 5, below, changes
  * pool selection specifically — see that note.)
  *
- * SCOPE (Phase 5 — new)
+ * HISTORICAL SCOPE (Phase 5 — pre-cutover)
  * The commissioner no longer chooses the pool when promoting — it is
  * derived solely from the source `teamType` (curr → green; class/allt →
  * blue) via `nba2kPoolForTeamType()`, displayed locked/read-only in the
@@ -111,7 +116,7 @@
  * added to a source document (pool lives only on the promoted
  * `league/main` player, exactly as in Phase 3).
  *
- * SCOPE (Phase 6 -- new)
+ * HISTORICAL SCOPE (Phase 6 — pre-cutover implementation)
  * Admin-only POSITION MANAGEMENT: the commissioner can now manually
  * correct `nba2k_players/<slug>.positions` directly from the existing
  * player detail modal, BEFORE promoting a player into the Draft Pool.
@@ -125,19 +130,16 @@
  *   whatever is already stored on a source doc when comparing against it
  *   (some pre-Phase-6 records may not already be in canonical order).
  *   Invalid values (anything outside PG/SG/SF/PF/C) are silently dropped
- *   by this function rather than ever written to Firestore.
- * - Saving writes ONLY `nba2k_players/<slug>.positions` via `.update()`
- *   -- never a full-document `.set()` -- so every other field on the
+ *   by this function rather than ever written to the backend.
+ * - Saving updates ONLY the `nba2k_players.positions` field through the
+ *   Supabase RPC, never replacing the full record, so every other field on the
  *   source record (attributes, badges, overall, images, physicals, team,
  *   teamType, lastUpdated, etc.) is completely untouched by this phase.
- * - Before writing, the source doc is re-read and its (normalized)
- *   `positions` compared against the value this editor session started
- *   from; a mismatch means another admin session changed it first, so
- *   the write is aborted with an explicit "updated elsewhere" message
- *   instead of silently overwriting a newer edit. This is a best-effort
- *   check, not a lock.
+ * - The original Firestore version re-read the source document before
+ *   writing. The current RPC checks the expected prior positions under a
+ *   row lock and rejects a stale edit before updating.
  * - A selection identical (after normalization) to what's already stored
- *   performs zero Firestore writes and shows "No position changes to
+ *   performs no write and shows "No position changes to
  *   save." instead.
  * - This phase NEVER writes to `league/main`, never promotes a player,
  *   and never touches an already-promoted Draft Pool player's `position`
@@ -152,7 +154,7 @@
  *   position correction of any kind -- this is intentionally a manual,
  *   one-player-at-a-time data-cleanup tool.
  *
- * SCOPE (Phase 7 — new)
+ * HISTORICAL SCOPE (Phase 7 — pre-cutover design; current persistence uses Supabase)
  * A completely separate, temporary NBA 2K27 player-pool SELECTION layer,
  * independent of both `nba2k_players` (untouched) and the active Season
  * 4 / 2K26 Draft Pool (`league/main.players`, also untouched). This is
@@ -163,8 +165,7 @@
  *   { nba2kRef, pool: 'green'|'blue'|'white', selectedAt, updatedAt }
  * ('white' added in Phase 10 — see "SCOPE (Phase 10)" below.)
  * (ISO strings via `new Date().toISOString()`, matching the existing
- * `createPlayer()`/`FirebaseSync` convention elsewhere in this app rather
- * than `firebase.firestore.FieldValue.serverTimestamp()`.) No attributes,
+ * `createPlayer()` convention elsewhere in this app.) No attributes,
  * badges, physicals, or positions are ever copied into this document —
  * `nba2k_players/<slug>` remains the sole source of that data, read live
  * at render time, so a later Phase 6 position correction (above) is
@@ -186,15 +187,13 @@
  * add/remove — no re-fetch of the collection is ever issued after the
  * initial load.
  *
- * Firestore rule this depends on (NOT present in this repo — firestore.
- * rules is not tracked here, so it cannot be edited by this change; see
- * the Phase 7 final report for the exact rule that must be added by hand,
- * matching the existing `nba2k_players` rule):
+ * Historical Firestore rule from the pre-cutover Phase 7 implementation
+ * (not the current Supabase RLS/RPC authorization boundary):
  *   match /nba2k27_pool/{slug} {
  *     allow read, write: if request.auth != null;
  *   }
  *
- * SCOPE (Phase 10 — new mapping + bulk initialize)
+ * HISTORICAL SCOPE (Phase 10 — mapping + bulk initialize design)
  * Phase 7 (above) originally derived the 2K27 pool via the SAME function
  * as Draft Pool promotion, `nba2kPoolForTeamType()`. Phase 10 splits
  * these into two permanently separate mappings, because the canonical
@@ -567,7 +566,7 @@ function nba2kAttrTierClass(v) {
 const Nba2kDatabaseView = {
   // Session-level cache: populated once, reused across every render() call
   // for the lifetime of this page load (admin.js re-renders views often —
-  // e.g. on every FirebaseSync remote-change — so re-fetching on every
+  // e.g. on every synchronized state change — so re-fetching on every
   // render would defeat the "load once" requirement).
   _players: null,
   _loadPromise: null,
@@ -890,7 +889,7 @@ const Nba2kDatabaseView = {
   // Reads from LeagueData.getAllPlayers(), which is a synchronous,
   // no-network read of the already-live-synced local league cache (see
   // file header) — safe to call on every row render and every detail
-  // open without worrying about staleness or extra Firestore traffic.
+  // open without worrying about staleness or extra backend traffic.
   //
   // Phase C2: the "Add to Draft Pool" promotion workflow that used to be
   // this helper's other caller (_renderPromotionSection/_bindPromotionEvents)
@@ -907,7 +906,7 @@ const Nba2kDatabaseView = {
 
   // ── Phase 7: 2K27 pool-selection lookup helpers ───────────────────────
   // Reads only the local `_pool27` cache (see `_load()`/file header) —
-  // never Firestore — so these are safe to call on every row/detail
+  // never perform a backend read — so these are safe to call on every row/detail
   // render just like the Phase 3 lookups above.
 
   _get2k27Entry(slug) {
@@ -1157,7 +1156,7 @@ const Nba2kDatabaseView = {
           // Update the in-memory cache entry in place — the same object
           // every row render, filter, and the Phase 3/5 promotion section
           // read from — so everything reflects this instantly with zero
-          // extra Firestore reads and no page reload.
+          // extra backend reads and no page reload.
           player.positions = normalized;
 
           showToast('Positions updated', 'success');
@@ -1176,7 +1175,7 @@ const Nba2kDatabaseView = {
   // (normalized) `positions` against `expectedPrevious` (the value this
   // editor session started from); a mismatch means another admin session
   // changed it first, so the write is aborted rather than silently
-  // clobbering a newer edit. Never surfaces a raw Firebase error message.
+  // clobbering a newer edit. Never surfaces a raw backend error message.
   async _savePositions(slug, normalized, expectedPrevious) {
     try {
       await SupabaseQuery.callWriteRpc(
@@ -1461,7 +1460,7 @@ const Nba2kDatabaseView = {
  *
  * DATA SOURCE — NO SEPARATE LOAD
  * This view holds no player/selection data of its own and issues no
- * Firestore reads directly. It reads `Nba2kDatabaseView._players` and
+ * backend reads directly. It reads `Nba2kDatabaseView._players` and
  * `Nba2kDatabaseView._pool27` — the exact same session-level cache
  * Phase 7 already populates from `nba2k_players` + `nba2k27_pool` — via
  * `Nba2kDatabaseView._ensureLoaded()` (see that file section for the
@@ -1531,10 +1530,10 @@ const Nba2kDatabaseView = {
  * PURPOSE
  * Answers "is the currently-selected nba2k27_pool ready for the future
  * 2K27 season?" by classifying every already-joined row (as produced by
- * `Nba2k27PoolView._buildRows()`, which itself performs no Firestore
+ * `Nba2k27PoolView._buildRows()`, which itself performs no backend
  * access) against the existing, already-shipped rules elsewhere in this
  * app. This object is pure and read-only by construction: every method
- * here takes plain data in and returns plain data out — no Firestore
+ * here takes plain data in and returns plain data out — no backend
  * calls, no DOM access, no mutation of its input. It reports problems;
  * it never repairs, deletes, or rewrites anything.
  *
@@ -1733,7 +1732,7 @@ const Nba2k27PoolView = {
   // separate panel; `_unselectedSearch` is that panel's own client-side
   // search box. Neither reads anything beyond the already-loaded
   // `Nba2kDatabaseView._players` / `Nba2kDatabaseView._pool27` caches —
-  // no new Firestore read, no new cache.
+  // no new backend read, no new cache.
   _showUnselected: false,
   _unselectedSearch: '',
 
@@ -1864,7 +1863,7 @@ const Nba2k27PoolView = {
   // repoint or read that flag; it re-applies the same underlying check
   // (`!Nba2kDatabaseView._get2k27Entry(id)`) directly against the
   // already-loaded shared caches, so this page's own `_filterPool` never
-  // needs to learn about a 4th state. Client-side only — no Firestore
+  // needs to learn about a 4th state. Client-side only — no backend
   // call of any kind.
   _getUnselectedRows() {
     const q = this._unselectedSearch.trim().toLowerCase();
@@ -2691,8 +2690,8 @@ const Nba2k27PoolView = {
 
 
   // Everything below reads `this._buildRows()` (already-cached data,
-  // zero Firestore access) and `Nba2k27PoolValidator` (pure functions,
-  // zero Firestore access). Nothing in this section ever calls `.set()`,
+  // zero backend access) and `Nba2k27PoolValidator` (pure functions,
+  // zero backend access). Nothing in this section performs a mutation,
   // `.update()`, `.delete()`, or `.add()` on any collection — see the
   // `Nba2k27PoolValidator` file header for the full read-only rationale.
 
@@ -2981,11 +2980,9 @@ const Nba2k27PoolView = {
       toWrite.push({ slug: p.id, pool, position, isNew: !existing });
     }
 
-    // Firestore write batches are capped at 500 operations — chunk
-    // dynamically by the actual size of `toWrite` rather than assuming
-    // today's ~1,757-player dataset, mirroring the existing chunking
-    // convention already used for batched writes in
-    // js/admin/nba2k-import.js.
+    // Historical Firestore implementation chunked batches at 500 writes.
+    // The current implementation sends this plan through the
+    // commissioner-authorized initialize_nba2k27_pool Supabase RPC below.
     let created = 0, corrected = 0, processed = 0;
     let writeError = null;
 
