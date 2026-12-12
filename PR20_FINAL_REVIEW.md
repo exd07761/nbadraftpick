@@ -4,7 +4,8 @@
 **PR:** [#20](https://github.com/exd07761/nbadraftpick/pull/20)
 **Issue:** [#23](https://github.com/exd07761/nbadraftpick/issues/23)
 **Branch reviewed:** `migration/finish-supabase-runtime`
-**Code head reviewed:** `f379381965a7dc5b8a33096092b13067995da230`
+**Code head reviewed:** `f379381965a7dc5b8a33096092b13067995da230` (application-code review baseline)
+**Documentation follow-up:** published after the code review; no executable application code changed.
 **Base:** `main` at `e9163b10201b8e2103c1bcdfae2017a1e4c1f4d8`
 **Review mode:** static repository review plus read-only production catalog inspection. No application data was queried.
 
@@ -14,7 +15,7 @@
 
 The core browser runtime is wired to Supabase and retains Firebase Auth as the identity provider. Static inspection and current catalog evidence support the intended server-side commissioner checks and CAS save path. No browser Firestore data adapter or runtime Firestore call remains. B1’s backup/restore guide correction is present on this branch, and B2 has now been verified against the non-production `draftp-dev` project with a signed-in Firebase identity and a successful self-role read.
 
-The 42 listed suites were independently executed for this evidence consolidation: 42 PASS, 0 FAIL, 0 BLOCKED. Exact commands, outputs, exit codes, durations, and emitted counts are retained in [PR20_TEST_VERIFICATION.md](/C:/Users/Jordan%20Fang/source/repos/nbadraftpick/PR20_TEST_VERIFICATION.md) and [PR20_TEST_VERIFICATION.json](/C:/Users/Jordan%20Fang/source/repos/nbadraftpick/PR20_TEST_VERIFICATION.json). Earlier 11-suite individual reports and 31-suite aggregate reports remain historical and distinct from this run. B2 remains verified only for a development self-role read; no commissioner write RPC was tested. M1 remains an owner-accepted public-read decision for non-financial fields, not an independent audit of production row contents. Migration provenance remains explicitly unresolved and separate.
+The 42 listed suites were independently executed for this evidence consolidation: 42 PASS, 0 FAIL, 0 BLOCKED. Exact commands, outputs, exit codes, durations, and emitted counts are retained in [PR20_TEST_VERIFICATION.md](PR20_TEST_VERIFICATION.md) and [PR20_TEST_VERIFICATION.json](PR20_TEST_VERIFICATION.json). Earlier 11-suite individual reports and 31-suite aggregate reports remain historical and distinct from this run. B2 remains verified only for a development self-role read; no commissioner write RPC was tested. M1 remains an owner-accepted public-read decision for non-financial fields, not an independent audit of production row contents. Migration provenance remains explicitly unresolved and separate.
 
 ## B. Findings
 
@@ -22,15 +23,15 @@ The 42 listed suites were independently executed for this evidence consolidation
 
 #### B1. Backup/restore runbook gave obsolete and contradictory recovery instructions — resolved on this branch
 
-- **Files / lines:** [BACKUP_RESTORE.md](/C:/Users/Jordan%20Fang/source/repos/nbadraftpick/BACKUP_RESTORE.md:50), lines 50–73, 237–243, 271–279, 339–348.
-- **Evidence at the reviewed code head:** The document’s introduction said the Admin backup was Supabase, but later headings and procedures described the current Admin button as “Download Full Firestore JSON,” said it read Firestore, and described the current backup as Firestore collections. The Supabase restore section said the dangerous path required `--confirm` at lines 339–341; `scripts/restore-supabase.js` accepts `--apply` (lines 11–14, 180, 204–205). The guide said restore calls `save_league_state(p_data)` at lines 237–240, but the restore implementation sends the CAS argument `p_expected_updated_at` in [scripts/restore-supabase.js](/C:/Users/Jordan%20Fang/source/repos/nbadraftpick/scripts/restore-supabase.js:425) and invokes that path at line 712. The live one-argument overload is not executable by `authenticated`; the current CAS overload is.
+- **Files / lines:** [BACKUP_RESTORE.md](BACKUP_RESTORE.md#L50), lines 50–73, 237–243, 271–279, 339–348.
+- **Evidence at the reviewed code head:** The document’s introduction said the Admin backup was Supabase, but later headings and procedures described the current Admin button as “Download Full Firestore JSON,” said it read Firestore, and described the current backup as Firestore collections. The Supabase restore section said the dangerous path required `--confirm` at lines 339–341; `scripts/restore-supabase.js` accepts `--apply` (lines 11–14, 180, 204–205). The guide said restore calls `save_league_state(p_data)` at lines 237–240, but the restore implementation sends the CAS argument `p_expected_updated_at` in [scripts/restore-supabase.js](scripts/restore-supabase.js#L425) and invokes that path at line 712. The live one-argument overload is not executable by `authenticated`; the current CAS overload is.
 - **Potential impact:** An operator following this guide may select a legacy Firestore backup instead of the current Supabase backup, misunderstand whether restore is a dry run, or expect the wrong RPC contract. This is a recovery risk for a guide modified as part of the migration.
 - **Resolution:** The guide correction was committed on this branch in `f379381` (`docs: correct Supabase backup and restore guide`). B1 remains recorded here as the original finding; the current branch version of `BACKUP_RESTORE.md` has been corrected.
 - **Original recommended action (completed):** Separate the Supabase and legacy Firestore archive procedures, remove the obsolete Admin Firestore flow, correct the Supabase restore flag and CAS behavior, and label the legacy CLI commands and their data scope accurately. No production restore or migration action was recommended or performed.
 
 #### B2. Supabase Third-Party Auth project configuration and Firebase identity mapping — verified on draftp-dev
 
-- **Files / lines:** [js/supabase-config.js](/C:/Users/Jordan%20Fang/source/repos/nbadraftpick/js/supabase-config.js:41), lines 41–65; [js/admin/auth-boundary.js](/C:/Users/Jordan%20Fang/source/repos/nbadraftpick/js/admin/auth-boundary.js:25), lines 25–33; database function `private.current_admin_user_id()` (definition inspected read-only).
+- **Files / lines:** [js/supabase-config.js](js/supabase-config.js#L41), lines 41–65; [js/admin/auth-boundary.js](js/admin/auth-boundary.js#L25), lines 25–33; database function `private.current_admin_user_id()` (definition inspected read-only).
 - **Dashboard evidence:** The supplied Supabase Dashboard screenshot verification shows the Firebase Third-Party Auth provider enabled for `draftp-dev`, with Firebase project ID `nbadraftpick`. The development project is `xrorluukmizmhizftjwx` at `https://xrorluukmizmhizftjwx.supabase.co`.
 - **Application evidence:** `js/supabase-config.js` obtains the current Firebase user's ID token through the Supabase client's `accessToken` callback. The configured Firebase project ID matches `nbadraftpick`. No token, API key, password, or unnecessary user identifier is recorded here.
 - **Live development smoke test:** A separate Supabase client targeted only `draftp-dev`; it did not use the application's production Supabase client. With the Firebase session detected, the read-only call to `public.get_my_admin_role()` succeeded. Supabase accepted the Firebase JWT, and the RPC resolved the mapped account to role `superadmin`, active `true`.
@@ -46,7 +47,7 @@ _No other high-severity application-code finding was established by the read-onl
 
 #### M1. Public canonical state read — accepted owner-confirmed design decision
 
-- **Files / lines:** [supabase/migrations/20261003120000_phase9_1_league_state_storage.sql](/C:/Users/Jordan%20Fang/source/repos/nbadraftpick/supabase/migrations/20261003120000_phase9_1_league_state_storage.sql:39), lines 39–48; [js/supabase-sync.js](/C:/Users/Jordan%20Fang/source/repos/nbadraftpick/js/supabase-sync.js:154), lines 154–168; [index.html](/C:/Users/Jordan%20Fang/source/repos/nbadraftpick/index.html:125), lines 125–127; [js/data.js](/C:/Users/Jordan%20Fang/source/repos/nbadraftpick/js/data.js:5634), line 5634.
+- **Files / lines:** [supabase/migrations/20261003120000_phase9_1_league_state_storage.sql](supabase/migrations/20261003120000_phase9_1_league_state_storage.sql#L39), lines 39–48; [js/supabase-sync.js](js/supabase-sync.js#L154), lines 154–168; [index.html](index.html#L125), lines 125–127; [js/data.js](js/data.js#L5634), line 5634.
 - **Evidence:** The live `league_state` SELECT policy allows `anon` and `authenticated` to read the row. The public page initializes `SupabaseSync`, whose query selects the full `data` JSON value. The production row contents were deliberately not inspected.
 - **Owner decision:** The owner confirms that all non-financial fields in the canonical league state are intended to be publicly readable. Financial records remain explicitly out of scope for this review, as previously agreed.
 - **Assessment:** The SELECT policy and full-JSON response mean the canonical payload is publicly readable. This is an accepted design decision for the stated non-financial fields, not an unresolved merge blocker. This owner confirmation is a product decision, not an independently verified privacy audit of production row contents; those contents were not inspected.
@@ -55,12 +56,12 @@ _No other high-severity application-code finding was established by the read-onl
 #### M2. Current PR description was stale relative to the branch test report — resolved
 
 - **Location:** GitHub PR #20 description (PR metadata; no repository line number).
-- **Evidence:** The prior PR body said 49 files failed and that the legacy suites were not being ported. The current PR description reports 42 independently executed suites (42 PASS, 0 FAIL, 0 BLOCKED), keeps earlier historical evidence distinct, identifies the verification artifacts as local/uncommitted, retains the development-only Third-Party Auth qualification, and preserves the migration provenance gap.
+- **Evidence:** The prior PR body said 49 files failed and that the legacy suites were not being ported. The current PR description reports 42 independently executed suites (42 PASS, 0 FAIL, 0 BLOCKED), keeps earlier historical evidence distinct, links the published verification artifacts, retains the development-only Third-Party Auth qualification, and preserves the migration provenance gap.
 - **Status:** Resolved by updating the PR #20 description. No CI-green claim is made.
 
 #### M3. Independent 42-suite verification completed
 
-- **Evidence:** All 42 inventory commands were independently run as separate, sequential Node processes: 42 PASS, 0 FAIL, 0 BLOCKED. Exact commands, full stdout/stderr, exit codes, durations, and emitted counts are retained in [PR20_TEST_VERIFICATION.json](/C:/Users/Jordan%20Fang/source/repos/nbadraftpick/PR20_TEST_VERIFICATION.json), with a summary in [PR20_TEST_VERIFICATION.md](/C:/Users/Jordan%20Fang/source/repos/nbadraftpick/PR20_TEST_VERIFICATION.md). Both artifacts are currently local and uncommitted; they are not yet available in the remote PR.
+- **Evidence:** All 42 inventory commands were independently run as separate, sequential Node processes: 42 PASS, 0 FAIL, 0 BLOCKED. Exact commands, full stdout/stderr, exit codes, durations, and emitted counts are retained in [PR20_TEST_VERIFICATION.json](PR20_TEST_VERIFICATION.json), with a summary in [PR20_TEST_VERIFICATION.md](PR20_TEST_VERIFICATION.md). Both artifacts are committed and published on the PR branch.
 - **Historical distinction:** `TEST_FAILURE_CLASSIFICATION.md` preserves earlier evidence: 11 suites had individual reports and 31 had aggregate-only reports. Those historical reports are not the source for the current statuses.
 - **Limitations:** These are mocked/in-memory feature and adapter tests, not live database or browser security verification. No GitHub CI-green claim is made.
 - **Status:** The independent 42-suite verification requirement is complete.
@@ -69,7 +70,7 @@ _No other high-severity application-code finding was established by the read-onl
 
 #### L1. Supabase-backed NBA2K comments described retired Firestore runtime behavior — resolved
 
-- **Files / lines:** [js/admin/nba2k-database.js](/C:/Users/Jordan%20Fang/source/repos/nbadraftpick/js/admin/nba2k-database.js:18), lines 18–86 and 1462–1481; [js/views/nba2k27.js](/C:/Users/Jordan%20Fang/source/repos/nbadraftpick/js/views/nba2k27.js:23), lines 23–33, 70–84, 138–145.
+- **Files / lines:** [js/admin/nba2k-database.js](js/admin/nba2k-database.js#L18), lines 18–86 and 1462–1481; [js/views/nba2k27.js](js/views/nba2k27.js#L23), lines 23–33, 70–84, 138–145.
 - **Evidence:** The stale present-tense descriptions of Firestore reads, rules, synchronization, and deletes have been corrected or explicitly labeled as historical. Current reads use Supabase query/read modules; admin mutations use Supabase RPCs. No executable application code was changed.
 - **Status:** Resolved by comment-only edits. Historical Firestore descriptions remain identified as historical context.
 
@@ -77,7 +78,7 @@ _No other high-severity application-code finding was established by the read-onl
 
 #### I1. Migration history is not reconciled
 
-- **File / lines:** [SUPABASE_MIGRATION_RECONCILIATION.md](/C:/Users/Jordan%20Fang/source/repos/nbadraftpick/SUPABASE_MIGRATION_RECONCILIATION.md:9), lines 9–24, 62–74, and 130–143.
+- **File / lines:** [SUPABASE_MIGRATION_RECONCILIATION.md](SUPABASE_MIGRATION_RECONCILIATION.md#L9), lines 9–24, 62–74, and 130–143.
 - **Evidence:** The read-only audit records 15 local SQL files, 69 active production ledger entries, 8 exact version/name matches without deployed-body checksums, 7 local-only versions, 61 deployed-only versions with unverified SQL, a duplicate Phase 6.09 name, and an inactive development project whose ledger listing timed out.
 - **Potential impact:** Exact deployed SQL provenance and historical replay/recovery are not established. The PR contains no migration SQL changes, so this limitation does not by itself show that the application diff is unsafe to merge; it does block treating the migration history as reconciled or performing replay/repair/reset work.
 - **Authorization boundary:** This review does not authorize migration replay, reset, repair, or production migration-ledger changes.
@@ -115,11 +116,11 @@ The whole canonical `league_state/main` JSON document is readable by anonymous c
 
 ### 1. Independent execution for this evidence consolidation
 
-All 42 inventory commands were run as separate, sequential Node processes: 42 PASS, 0 FAIL, 0 BLOCKED. The exact commands, complete stdout/stderr, exit codes, durations, and emitted counts are recorded in [PR20_TEST_VERIFICATION.json](/C:/Users/Jordan%20Fang/source/repos/nbadraftpick/PR20_TEST_VERIFICATION.json) and summarized in [PR20_TEST_VERIFICATION.md](/C:/Users/Jordan%20Fang/source/repos/nbadraftpick/PR20_TEST_VERIFICATION.md). No production write RPC or application save was issued.
+All 42 inventory commands were run as separate, sequential Node processes: 42 PASS, 0 FAIL, 0 BLOCKED. The exact commands, complete stdout/stderr, exit codes, durations, and emitted counts are recorded in [PR20_TEST_VERIFICATION.json](PR20_TEST_VERIFICATION.json) and summarized in [PR20_TEST_VERIFICATION.md](PR20_TEST_VERIFICATION.md); both files are published on the PR branch. No production write RPC or application save was issued.
 
 ### 2. Historical results reported by previous Codex work / branch documentation
 
-The commands and results below are copied from [TEST_FAILURE_CLASSIFICATION.md](/C:/Users/Jordan%20Fang/source/repos/nbadraftpick/TEST_FAILURE_CLASSIFICATION.md:15) and prior PR comments. These are earlier reported results, distinct from the independent execution above.
+The commands and results below are copied from [TEST_FAILURE_CLASSIFICATION.md](TEST_FAILURE_CLASSIFICATION.md#L15) and prior PR comments. These are earlier reported results, distinct from the independent execution above.
 
 | Reported command | Reported result |
 |---|---|
@@ -172,10 +173,9 @@ No migration SQL file is changed by the PR diff. The currently deployed catalog 
 
 ## G. Merge recommendation
 
-The 42-suite independent verification is complete and M3 is resolved. The application diff is **READY FOR FINAL REVIEW** based on this evidence. No CI-green claim is made. Remaining pre-merge conditions are:
+The 42-suite independent verification is complete and M3 is resolved. The application diff is **READY FOR FINAL REVIEW** based on this evidence. The review and verification artifacts are published on the PR branch. No CI-green claim is made. Remaining pre-merge condition is:
 
-1. Publish the updated review and the two verification artifacts to the PR branch so reviewers can access the evidence recorded here. They are local/uncommitted at this review point.
-2. Confirm any GitHub-required checks and approvals in PR #20; this review does not claim CI is green or verify repository branch-protection requirements.
+1. Confirm any GitHub-required checks and approvals in PR #20; this review does not claim CI is green or verify repository branch-protection requirements.
 
 No additional application or migration change is identified as a pre-merge requirement by this review. Migration provenance remains unresolved and separate: this application diff contains no migration SQL change and requires no production migration to merge, but replay, reset, repair, or reconciliation is not authorized here. B2 verifies only the development self-role path; commissioner write-RPC authorization was not exercised. M1 remains an owner-accepted design decision, not a production-row privacy audit.
 
