@@ -54,11 +54,14 @@ jobs:
               failed=$((failed + 1))
             fi
           done <<'TEST_SUITES'
+          js/admin/__tests__/nba2k-import.phase8_3_1.test.js
           tests_ace_pick/ace_marker_display_test.js
+          tests_ace_pick/ace_pick_test.js
           tests_admin_nba2k27_player_management/admin_nba2k27_player_management_test.js
           tests_admin_player_db_dedupe/admin_player_db_dedupe_test.js
           tests_alonzo_mourning_roster_candidates/alonzo_mourning_roster_candidates_test.js
           tests_boot_live_pool/boot_live_pool_test.js
+          tests_conference_round_robin/conference_round_robin_test.js
           tests_edition_archive/edition_archive_test.js
           tests_f6/f6_phase6_position_test.js
           tests_f6/f6_revision2_test.js
@@ -84,6 +87,7 @@ jobs:
           tests_p7/p7_test.js
           tests_p8/p8_test.js
           tests_p9/p9_test.js
+          tests_phase_d1_white_pool_ui/phase_d1_white_pool_ui_test.js
           tests_phase_d2_manual_edit_modal/phase_d2_manual_edit_modal_test.js
           tests_players_2k27_only/players_2k27_only_test.js
           tests_players_2k27_pool_merge/players_2k27_pool_merge_test.js
@@ -95,6 +99,7 @@ jobs:
           tests_standings_groupstage/cumulative_stage2_test.js
           tests_standings_groupstage/cumulative_stage3_test.js
           tests_standings_groupstage/groupstage_round3_generation_test.js
+          tests_standings_groupstage/standings_groupstage_test.js
           tests_variant_rename/variant_rename_test.js
           tests_blue_and_classification/blue_and_classification_test.js
           tests_supabase_integration/supabase_data_adapter_integration_test.js
@@ -106,7 +111,7 @@ jobs:
           if [[ $failed -ne 0 ]]; then
             exit 1
           fi
-          if [[ $passed -ne 47 ]]; then
-            echo "Expected 47 suites but executed $passed."
+          if [[ $passed -ne 52 ]]; then
+            echo "Expected 52 suites but executed $passed."
             exit 1
           fi
