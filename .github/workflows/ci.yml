@@ -34,7 +34,7 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/ci-deps" --no-save --no-package-lock --ignore-scripts --no-audit --no-fund jsdom@30.1.1
           echo "NODE_PATH=$RUNNER_TEMP/ci-deps/node_modules" >> "$GITHUB_ENV"
 
-      - name: Run all 47 test suites sequentially
+      - name: Run all 52 test suites sequentially
         shell: bash
         run: |
           set +e
