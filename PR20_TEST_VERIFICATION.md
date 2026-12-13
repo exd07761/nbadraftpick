@@ -3,8 +3,7 @@
 ## Current local run
 
 **Branch:** `migration/finish-supabase-runtime`
-**Published PR head at run time:** `87a0c1177edc70136e9b41358cf877c5120162e1`
-**Local tree:** uncommitted Blue Pool implementation and regression tests present; these changes are not at the published head.
+**Working-tree baseline:** `87a0c1177edc70136e9b41358cf877c5120162e1` plus the review changes, before publication.
 **Results:** 52 PASS, 0 FAIL, 0 BLOCKED.
 **Execution:** each workflow command ran sequentially in its own Node process.
 
@@ -65,9 +64,11 @@
 
 All 52 paths listed in `.github/workflows/ci.yml` were present and executed. The Blue Pool regression scenarios in `tests_blue_and_classification/blue_and_classification_test.js` passed for 0→5, 1→4, 2→3, and 3→2 Phase 2 allowance.
 
-## Published GitHub Actions result
+## Latest published GitHub Actions result
 
-[Run #8](https://github.com/exd07761/nbadraftpick/actions/runs/49061942798) completed successfully on published head `87a0c1177edc70136e9b41358cf877c5120162e1`; its job step was “Run all 52 test suites sequentially” and completed with success. This CI run predates the local Blue Pool patch and does not verify it.
+[Run #10](https://github.com/exd07761/nbadraftpick/actions/runs/49065634068) completed successfully on published head `575888a2a1e536bdde5aeca691cdb150155bed70`. The completed “Run all 52 test suites sequentially” step logged `Test suite summary: 52 passed, 0 failed, total 52`, including `tests_blue_and_classification/blue_and_classification_test.js`.
+
+Run #8 on `87a0c1177edc70136e9b41358cf877c5120162e1` is prior published CI evidence only. Run #10 is the current published-head verification. The earlier 42-suite run and JSON capture remain historical evidence, not a replacement for the 52-suite results.
 
 ## Safety
 
@@ -138,7 +139,7 @@ None. All commands exited 0.
 
 ## Evidence distinction
 
-The 42-suite table and JSON evidence above describe the earlier independent run only. The current 52-suite local table at the top records exact commands, status, and exit code; these statuses are from the run against the uncommitted local Blue Pool change. The JSON artifact remains the historical 42-suite capture and does not contain the current 52-suite run output.
+The 42-suite table and JSON evidence below describe the earlier independent run only. The current 52-suite local table and the published Actions result above are separate verifications of the current Blue Pool implementation. The JSON artifact remains the historical 42-suite capture and does not contain the current 52-suite run output.
 
 ## Production safety
 

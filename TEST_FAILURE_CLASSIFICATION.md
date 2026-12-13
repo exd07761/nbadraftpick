@@ -107,7 +107,6 @@ All database interactions in these tests use in-memory fixtures. No production d
 
 Product history establishes the current behavior:
 
-- `e090517` (“Unrestrict swap validation”) removed RED/YELLOW classification matching from normal swap validation. The positive tests now confirm RED-to-YELLOW and YELLOW-to-RED swaps succeed, including for a Joker/PINK-marked outgoing player.
-- `b60ad2c` (“Swap Pool Revision”) retained the data-layer eligibility list and intentionally removed only the position filter. Current `getSwapEligibleReplacements()` comments and code reserve every player in draft history even after the active roster slot is vacated. The two positive tests assert that swapped-out RED and YELLOW players remain reserved while their original classifications stay in immutable history.
+- `e090517` (“Unrestrict swap validation”) removed RED/YELLOW classification matching from normal and Joker swaps. Tests 28/29 and 32 now assert that RED-to-unclassified, YELLOW-to-RED, and Joker/PINK mismatches succeed while classification history remains intact. `b60ad2c` (“Swap Pool Revision”) removed the UI same-position filter and left the data-layer eligibility list unchanged; then, unowned swapped-out players could return to the pool. The later current-base rule in `cf429ba` reserves historical draft picks while allowing removed manual signings to return. Tests 26/27 match that later rule and check that original draft records remain intact. Earlier comments attributing draft-history reservation to `b60ad2c` were inaccurate.
 
 The new tests are `26/30`, `27`, `28`, `29`, and `32` in `tests_blue_and_classification/blue_and_classification_test.js` and all pass.
