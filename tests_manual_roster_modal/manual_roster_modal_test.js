@@ -6,6 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
 const { JSDOM } = require('jsdom');
 
 const root = path.join(__dirname, '..');
@@ -161,10 +162,11 @@ const dataContext = {
   showToast() {},
 };
 vm.createContext(dataContext);
-vm.runInContext(`${dataSource}\nthis.LeagueData = LeagueData; this.AdminActions = AdminActions; this.FirebaseSync = FirebaseSync; this.getDefaultData = getDefaultData;`, dataContext);
+dataContext.SupabaseSync = createSupabaseSyncFixture();
+vm.runInContext(`${dataSource}\nthis.LeagueData = LeagueData; this.AdminActions = AdminActions; this.SupabaseSync = SupabaseSync; this.getDefaultData = getDefaultData;`, dataContext);
 let dataCache = dataContext.getDefaultData();
-dataContext.FirebaseSync.getCache = () => dataCache;
-dataContext.FirebaseSync.save = data => { dataCache = data; };
+dataContext.SupabaseSync.getCache = () => dataCache;
+dataContext.SupabaseSync.save = data => { dataCache = data; };
 const actualSeason = dataContext.AdminActions.createSeason('Replace Player regression');
 const actualDestination = dataContext.AdminActions.addParticipant(actualSeason.id, 'Destination Team');
 const actualOwner = dataContext.AdminActions.addParticipant(actualSeason.id, 'Xtian');
@@ -177,7 +179,7 @@ const actualFree = dataContext.AdminActions.addPlayer({ name: 'Free Actual', pos
 const invalidFree = dataContext.AdminActions.addPlayer({ name: 'Below Minimum', position: 'SG', overall: 70, pool: 'green' });
 const slotFree = dataContext.AdminActions.addPlayer({ name: 'Slot Free', position: 'PG', overall: 99, pool: 'green' });
 const acuff = dataContext.AdminActions.addPlayer({ name: 'Darius Acuff Jr.', team: 'SAC', position: 'PG', overall: 90, pool: 'green' });
-const persisted = dataContext.FirebaseSync.getCache();
+const persisted = dataContext.SupabaseSync.getCache();
 const seasonRecord = persisted.seasons[actualSeason.id];
 seasonRecord.rostersInitialized = true;
 seasonRecord.ratingCap = 50;
@@ -200,7 +202,7 @@ seasonRecord.currentRosters = {
   ],
   [actualSigner.id]: [],
 };
-dataContext.FirebaseSync.save(persisted);
+dataContext.SupabaseSync.save(persisted);
 const historyBefore = JSON.stringify(seasonRecord.playerDraftPicks);
 const staleTransferBefore = JSON.stringify([
   seasonRecord.currentRosters[actualOwner.id], seasonRecord.currentRosters[actualDestination.id],
@@ -209,39 +211,39 @@ assert.throws(() => dataContext.AdminActions.manualSignPlayerToRoster(
   actualSeason.id, actualDestination.id, actualAddOwned.id, true, null, 'stale-owner-id'
 ), /current owner changed/);
 assert.equal(JSON.stringify([
-  dataContext.FirebaseSync.getCache().seasons[actualSeason.id].currentRosters[actualOwner.id],
-  dataContext.FirebaseSync.getCache().seasons[actualSeason.id].currentRosters[actualDestination.id],
+  dataContext.SupabaseSync.getCache().seasons[actualSeason.id].currentRosters[actualOwner.id],
+  dataContext.SupabaseSync.getCache().seasons[actualSeason.id].currentRosters[actualDestination.id],
 ]), staleTransferBefore, 'a stale ordinary Add Player transfer leaves both rosters unchanged');
 assert.ok(!dataContext.LeagueData.getSwapEligibleReplacements(actualSeason.id, 'green')
   .some(player => player.id === actualOwned.id), 'historically drafted players remain reserved from the unowned candidate pool');
 dataContext.AdminActions.manualReplacePlayerOnRoster(actualSeason.id, actualDestination.id, actualOutgoing.id, invalidFree.id);
-let savedSeason = dataContext.FirebaseSync.getCache().seasons[actualSeason.id];
+let savedSeason = dataContext.SupabaseSync.getCache().seasons[actualSeason.id];
 assert.equal(savedSeason.currentRosters[actualDestination.id][0].playerId, invalidFree.id,
   'manual replacement is not blocked by minimum-rating or cap validation');
 assert.equal(savedSeason.currentRosters[actualDestination.id][0].source, 'signed');
 assert.doesNotThrow(() => dataContext.AdminActions.manualSignPlayerToRoster(
   actualSeason.id, actualSigner.id, actualFree.id
 ), 'manual signing is allowed above the rating cap');
-savedSeason = dataContext.FirebaseSync.getCache().seasons[actualSeason.id];
+savedSeason = dataContext.SupabaseSync.getCache().seasons[actualSeason.id];
 assert.equal(savedSeason.currentRosters[actualSigner.id][0].source, 'signed');
 assert.equal(savedSeason.currentRosters[actualSigner.id][0].playerId, actualFree.id);
 
 assert.doesNotThrow(() => dataContext.AdminActions.manualSignPlayerToRoster(
   actualSeason.id, actualSlotDestination.id, slotFree.id, false, 4
 ), 'unowned players can be signed into empty draft slots above the cap');
-savedSeason = dataContext.FirebaseSync.getCache().seasons[actualSeason.id];
+savedSeason = dataContext.SupabaseSync.getCache().seasons[actualSeason.id];
 assert.deepEqual(JSON.parse(JSON.stringify(savedSeason.currentRosters[actualSlotDestination.id][0])), {
   playerId: slotFree.id, source: 'signed', draftSlot: 4, displayPickNumber: 4,
 });
 assert.throws(() => dataContext.AdminActions.manualSignPlayerToRoster(
   actualSeason.id, actualSlotDestination.id, actualOwned.id, true, 5, 'stale-owner-id'
 ), /current owner changed/);
-assert.equal(dataContext.FirebaseSync.getCache().seasons[actualSeason.id].currentRosters[actualOwner.id][0].playerId, actualOwned.id,
+assert.equal(dataContext.SupabaseSync.getCache().seasons[actualSeason.id].currentRosters[actualOwner.id][0].playerId, actualOwned.id,
   'stale transfer confirmation leaves source ownership intact');
 dataContext.AdminActions.manualSignPlayerToRoster(
   actualSeason.id, actualSlotDestination.id, actualOwned.id, true, 5, actualOwner.id
 );
-savedSeason = dataContext.FirebaseSync.getCache().seasons[actualSeason.id];
+savedSeason = dataContext.SupabaseSync.getCache().seasons[actualSeason.id];
 assert.equal(savedSeason.currentRosters[actualSlotDestination.id][1].playerId, actualOwned.id);
 assert.equal(savedSeason.currentRosters[actualSlotDestination.id][1].draftSlot, 5);
 assert.equal(savedSeason.currentRosters[actualSlotDestination.id][1].source, 'draft',
@@ -255,20 +257,20 @@ assert.equal(JSON.stringify(savedSeason.playerDraftPicks), historyBefore, 'draft
 // Signed source and public draft availability are persisted per season.
 assert.ok(dataContext.LeagueData.getAvailablePlayers(actualSeason.id).some(p => p.id === acuff.id));
 dataContext.AdminActions.manualSignPlayerToRoster(actualSeason.id, actualSigner.id, acuff.id);
-savedSeason = dataContext.FirebaseSync.getCache().seasons[actualSeason.id];
+savedSeason = dataContext.SupabaseSync.getCache().seasons[actualSeason.id];
 assert.equal(savedSeason.currentRosters[actualSigner.id].find(e => e.playerId === acuff.id).source, 'signed');
 assert.ok(!dataContext.LeagueData.getAvailablePlayers(actualSeason.id).some(p => p.id === acuff.id),
   'manual signing removes the player from the available draft pool');
 assert.equal(dataContext.LeagueData.getDraftPoolStatus(actualSeason.id, null).find(e => e.player.id === acuff.id).status, 'signed');
 // Reload the serialized cache to exercise the persisted roster source/ownership path.
-dataCache = JSON.parse(JSON.stringify(dataContext.FirebaseSync.getCache()));
+dataCache = JSON.parse(JSON.stringify(dataContext.SupabaseSync.getCache()));
 assert.equal(dataContext.LeagueData.getCurrentRoster(actualSeason.id, actualSigner.id).find(e => e.playerId === acuff.id).source, 'signed',
   'signed source survives cache reload');
 const otherSeason = dataContext.AdminActions.createSeason('Independent season');
 assert.ok(dataContext.LeagueData.getAvailablePlayers(otherSeason.id).some(p => p.id === acuff.id),
   'an assignment in one season does not remove the player from another season pool');
 dataContext.AdminActions.manualSignPlayerToRoster(actualSeason.id, actualSlotDestination.id, acuff.id, true, null, actualSigner.id);
-savedSeason = dataContext.FirebaseSync.getCache().seasons[actualSeason.id];
+savedSeason = dataContext.SupabaseSync.getCache().seasons[actualSeason.id];
 assert.equal(savedSeason.currentRosters[actualSlotDestination.id].find(e => e.playerId === acuff.id).source, 'signed',
   'transferring a signed player keeps its signed source');
 assert.ok(!dataContext.LeagueData.getAvailablePlayers(actualSeason.id).some(p => p.id === acuff.id),
@@ -277,13 +279,13 @@ assert.ok(!dataContext.LeagueData.getAvailablePlayers(actualSeason.id).some(p =>
   'transferring a drafted player does not make them available');
 assert.equal(JSON.stringify(savedSeason.playerDraftPicks), historyBefore, 'transfers preserve existing draft history');
 
-const validationSnapshot = JSON.stringify(dataContext.FirebaseSync.getCache().seasons[actualSeason.id]);
+const validationSnapshot = JSON.stringify(dataContext.SupabaseSync.getCache().seasons[actualSeason.id]);
 const validationResult = dataContext.LeagueData.validateAllRosters(actualSeason.id);
 assert.ok(validationResult.errors.some(finding => finding.type === 'RATING_CAP'),
   'Validate Roster reports an over-cap roster after the manual override');
 assert.ok(validationResult.errors.some(finding => finding.type === 'MISSING_POSITION'),
   'Validate Roster reports missing position requirements');
-assert.equal(JSON.stringify(dataContext.FirebaseSync.getCache().seasons[actualSeason.id]), validationSnapshot,
+assert.equal(JSON.stringify(dataContext.SupabaseSync.getCache().seasons[actualSeason.id]), validationSnapshot,
   'Validate Roster is read-only and does not repair or mutate roster data');
 
 // Sequential display numbers are participant-scoped, persisted, and do not
@@ -301,7 +303,7 @@ for (let i = 1; i <= 9; i++) {
     shorterRoster.push({ playerId: drafted.id, source: 'draft', draftSlot: i, classificationSourcePlayerId: `classification-${i}` });
   }
 }
-const numberedCache = dataContext.FirebaseSync.getCache();
+const numberedCache = dataContext.SupabaseSync.getCache();
 const untouchedDrafted = dataContext.AdminActions.addPlayer({ name: 'Untouched Drafted', position: 'C', overall: 75, pool: 'green' });
 numberedCache.seasons[actualSeason.id].playerDraftPicks.push({ participantId: untouchedTeam.id, playerId: untouchedDrafted.id, round: 1, pick: 1 });
 numberedCache.seasons[actualSeason.id].draftComplete = true;
@@ -309,12 +311,12 @@ numberedCache.seasons[actualSeason.id].playerDraftPicks.push(...numberedPicks, .
 numberedCache.seasons[actualSeason.id].currentRosters[numberedTeam.id] = numberedRoster;
 numberedCache.seasons[actualSeason.id].currentRosters[shorterTeam.id] = shorterRoster;
 numberedCache.seasons[actualSeason.id].currentRosters[untouchedTeam.id] = [{ playerId: untouchedDrafted.id, source: 'draft' }];
-dataContext.FirebaseSync.save(numberedCache);
+dataContext.SupabaseSync.save(numberedCache);
 const manualOne = dataContext.AdminActions.addPlayer({ name: 'Manual One', position: 'PG', overall: 75, pool: 'green' });
 const manualTwo = dataContext.AdminActions.addPlayer({ name: 'Manual Two', position: 'SG', overall: 75, pool: 'green' });
 dataContext.AdminActions.manualSignPlayerToRoster(actualSeason.id, numberedTeam.id, manualOne.id);
 assert.throws(() => dataContext.AdminActions.manualSignPlayerToRoster(actualSeason.id, numberedTeam.id, manualTwo.id), /roster is full/i);
-savedSeason = dataContext.FirebaseSync.getCache().seasons[actualSeason.id];
+savedSeason = dataContext.SupabaseSync.getCache().seasons[actualSeason.id];
 const numberedRows = dataContext.LeagueData.getCurrentRoster(actualSeason.id, numberedTeam.id);
 assert.equal(numberedRows.find(e => e.playerId === manualOne.id).displayPickNumber, 10);
 assert.equal(numberedRows.find(e => e.playerId === manualTwo.id), undefined,
@@ -329,10 +331,10 @@ assert.ok(!Object.hasOwn(savedSeason.currentRosters[untouchedTeam.id][0], 'draft
   'editing one team does not backfill original-slot fields on another participant');
 const shorterManual = dataContext.AdminActions.addPlayer({ name: 'Short Team Manual', position: 'PF', overall: 75, pool: 'green' });
 dataContext.AdminActions.manualSignPlayerToRoster(actualSeason.id, shorterTeam.id, shorterManual.id);
-savedSeason = dataContext.FirebaseSync.getCache().seasons[actualSeason.id];
+savedSeason = dataContext.SupabaseSync.getCache().seasons[actualSeason.id];
 assert.equal(savedSeason.currentRosters[shorterTeam.id].find(e => e.playerId === shorterManual.id).displayPickNumber, 6);
 assert.equal(savedSeason.currentRosters[numberedTeam.id].filter(e => e.source === 'signed').length, 1);
-dataCache = JSON.parse(JSON.stringify(dataContext.FirebaseSync.getCache()));
+dataCache = JSON.parse(JSON.stringify(dataContext.SupabaseSync.getCache()));
 assert.equal(dataContext.LeagueData.getCurrentRoster(actualSeason.id, numberedTeam.id).find(e => e.playerId === manualTwo.id), undefined);
 const vacancyTeam = dataContext.AdminActions.addParticipant(actualSeason.id, 'Vacancy Team');
 const vacancyRoster = [];
@@ -346,20 +348,20 @@ for (let slot = 1; slot <= 10; slot++) {
   vacancyRoster.push({ playerId: drafted.id, source: 'draft', draftSlot: slot });
   vacancyPicks.push({ participantId: vacancyTeam.id, playerId: drafted.id, round: 1, pick: slot });
 }
-const vacancyCache = dataContext.FirebaseSync.getCache();
+const vacancyCache = dataContext.SupabaseSync.getCache();
 vacancyCache.seasons[actualSeason.id].currentRosters[vacancyTeam.id] = vacancyRoster;
 vacancyCache.seasons[actualSeason.id].playerDraftPicks.push(...vacancyPicks);
-dataContext.FirebaseSync.save(vacancyCache);
+dataContext.SupabaseSync.save(vacancyCache);
 const slotSixSigner = dataContext.AdminActions.addPlayer({ name: 'Slot Six Signer', position: 'PG', overall: 80, pool: 'green' });
 dataContext.AdminActions.manualSignPlayerToRoster(actualSeason.id, vacancyTeam.id, slotSixSigner.id);
-const filledVacancyRoster = dataContext.FirebaseSync.getCache().seasons[actualSeason.id].currentRosters[vacancyTeam.id];
+const filledVacancyRoster = dataContext.SupabaseSync.getCache().seasons[actualSeason.id].currentRosters[vacancyTeam.id];
 assert.equal(filledVacancyRoster.length, 10, 'Add Player fills the vacancy without creating pick #11');
 assert.equal(filledVacancyRoster.filter(entry => entry.source !== 'empty' && entry.playerId).length, 10,
   'the filled roster has ten active players; empty slots are excluded from the count');
 assert.equal(filledVacancyRoster.find(entry => entry.playerId === slotSixSigner.id).draftSlot, 6);
 assert.equal(filledVacancyRoster.find(entry => entry.playerId === slotSixSigner.id).classificationSourcePlayerId,
   'pick-6-classification', 'slot #6 classification metadata survives automatic filling');
-assert.equal(dataContext.FirebaseSync.getCache().seasons[actualSeason.id].playerDraftPicks.filter(pick => pick.participantId === vacancyTeam.id).length, 9,
+assert.equal(dataContext.SupabaseSync.getCache().seasons[actualSeason.id].playerDraftPicks.filter(pick => pick.participantId === vacancyTeam.id).length, 9,
   'automatic filling leaves historical draft records unchanged');
 const manualThree = dataContext.AdminActions.addPlayer({ name: 'Manual Three', position: 'SF', overall: 75, pool: 'green' });
 assert.throws(() => dataContext.AdminActions.manualSignPlayerToRoster(actualSeason.id, numberedTeam.id, manualThree.id), /roster is full/i);
@@ -535,10 +537,10 @@ assert.equal(dom.window.document.activeElement.closest('[role="dialog"]'), addOv
 // confirmation; Cancel performs no write; confirmation invokes the real
 // data-layer transfer action with the expected current owner.
 const addTransferBeforeCancel = JSON.stringify([
-  dataContext.FirebaseSync.getCache().seasons[actualSeason.id].currentRosters[actualOwner.id],
-  dataContext.FirebaseSync.getCache().seasons[actualSeason.id].currentRosters[actualDestination.id],
+  dataContext.SupabaseSync.getCache().seasons[actualSeason.id].currentRosters[actualOwner.id],
+  dataContext.SupabaseSync.getCache().seasons[actualSeason.id].currentRosters[actualDestination.id],
 ]);
-const addTransferHistoryBefore = JSON.stringify(dataContext.FirebaseSync.getCache().seasons[actualSeason.id].playerDraftPicks);
+const addTransferHistoryBefore = JSON.stringify(dataContext.SupabaseSync.getCache().seasons[actualSeason.id].playerDraftPicks);
 const addOwnedButton = addOverlay.querySelector(`[data-player-id="${actualAddOwned.id}"]`);
 addOwnedButton.focus();
 addOwnedButton.click();
@@ -559,8 +561,8 @@ assert.match(addOverlay.querySelector('[role="alert"]').textContent, /Add Transf
 assert.equal(domSignCalls.length, 0, 'selecting an owned player does not sign it without transfer confirmation');
 addOverlay.querySelector('[data-manual-action="cancelReplaceTransfer"]').click();
 assert.equal(JSON.stringify([
-  dataContext.FirebaseSync.getCache().seasons[actualSeason.id].currentRosters[actualOwner.id],
-  dataContext.FirebaseSync.getCache().seasons[actualSeason.id].currentRosters[actualDestination.id],
+  dataContext.SupabaseSync.getCache().seasons[actualSeason.id].currentRosters[actualOwner.id],
+  dataContext.SupabaseSync.getCache().seasons[actualSeason.id].currentRosters[actualDestination.id],
 ]), addTransferBeforeCancel, 'canceling transfer confirmation leaves both rosters unchanged');
 addOverlay = dom.window.document.getElementById('manualReplacePlayerOverlay');
 addOverlay.querySelector('[data-manual-action="modalConfirmSign"]').click();
@@ -570,8 +572,8 @@ assert.equal(dom.window.document.getElementById('manualReplacePlayerOverlay'), n
   'closing the transfer confirmation dismisses the Add Player modal');
 assert.equal(activeEscapeListeners, 0, 'closing the popup removes its Escape listener');
 assert.equal(JSON.stringify([
-  dataContext.FirebaseSync.getCache().seasons[actualSeason.id].currentRosters[actualOwner.id],
-  dataContext.FirebaseSync.getCache().seasons[actualSeason.id].currentRosters[actualDestination.id],
+  dataContext.SupabaseSync.getCache().seasons[actualSeason.id].currentRosters[actualOwner.id],
+  dataContext.SupabaseSync.getCache().seasons[actualSeason.id].currentRosters[actualDestination.id],
 ]), addTransferBeforeCancel, 'closing transfer confirmation leaves both rosters unchanged');
 
 domView._manualAddTarget = destinationSummary.participant.id;
@@ -603,7 +605,7 @@ addOverlay.querySelector('[data-manual-action="confirmReplaceTransfer"]').click(
 assert.deepEqual(domSignCalls[0], [
   'season-id', 'destination-id', actualAddOwned.id, true, null, 'current-owner-id',
 ], 'ordinary Add Player transfer invokes manualSignPlayerToRoster with the expected owner and no draft slot');
-const addTransferSeason = dataContext.FirebaseSync.getCache().seasons[actualSeason.id];
+const addTransferSeason = dataContext.SupabaseSync.getCache().seasons[actualSeason.id];
 assert.ok(!addTransferSeason.currentRosters[actualOwner.id].some(entry => entry.playerId === actualAddOwned.id),
   'the former owner no longer owns the transferred player');
 assert.equal(addTransferSeason.currentRosters[actualDestination.id].filter(entry => entry.playerId === actualAddOwned.id).length, 1,

@@ -16,6 +16,7 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
 const { JSDOM } = require('jsdom');
 
 const SRC_PATH = path.join(__dirname, '..', 'js', 'admin', 'nba2k-database.js');
@@ -54,36 +55,38 @@ function ok(cond, msg) {
   if (!cond) throw new Error(msg || 'expected truthy value');
 }
 
-// ─── Mock Firestore ─────────────────────────────────────────────────────
-function makeFirestoreMock(initialDocs) {
+// ─── Mock Supabase query/RPC boundary ────────────────────────────────────
+function makeSupabaseDatabaseMock(initialDocs) {
   const store = new Map(Object.entries(initialDocs).map(([k, v]) => [k, { ...v }]));
   let getCalls = 0, updateCalls = 0;
   let failNextGetWith = null;
   let failNextUpdateWith = null;
   const mock = {
-    collection(name) {
-      if (name !== 'nba2k_players') throw new Error('unexpected collection ' + name);
-      return {
-        get: async () => ({
-          docs: Array.from(store.entries()).map(([id, data]) => ({ id, data: () => ({ ...data }) })),
-        }),
-        doc(slug) {
-          return {
-            get: async () => {
-              getCalls++;
-              if (failNextGetWith) { const e = failNextGetWith; failNextGetWith = null; throw e; }
-              const data = store.get(slug);
-              return { exists: !!data, data: () => (data ? { ...data } : undefined) };
-            },
-            update: async (fields) => {
-              updateCalls++;
-              if (failNextUpdateWith) { const e = failNextUpdateWith; failNextUpdateWith = null; throw e; }
-              if (!store.has(slug)) { const e = new Error('no doc'); e.code = 'not-found'; throw e; }
-              store.set(slug, { ...store.get(slug), ...fields });
-            },
-          };
-        },
+    select(table, build) {
+      if (!['nba2k_players', 'nba2k27_pool'].includes(table)) throw new Error('unexpected table ' + table);
+      getCalls++;
+      if (failNextGetWith) { const e = failNextGetWith; failNextGetWith = null; return Promise.reject(e); }
+      const rows = table === 'nba2k_players'
+        ? Array.from(store.entries()).map(([slug, data]) => ({ slug, ...data }))
+        : [];
+      const query = {
+        order() { return query; },
+        range(from, to) { return Promise.resolve(rows.slice(from, to + 1)); },
       };
+      return build(query);
+    },
+    async callWriteRpc(name, args) {
+      if (name !== 'save_nba2k_player_positions') throw new Error('unexpected RPC ' + name);
+      updateCalls++;
+      if (failNextUpdateWith) { const e = failNextUpdateWith; failNextUpdateWith = null; throw e; }
+      const current = store.get(args.p_slug);
+      if (!current) throw new Error('PLAYER_NOT_FOUND');
+      const canonical = (positions) => ['PG', 'SG', 'SF', 'PF', 'C'].filter((position) => (positions || []).includes(position));
+      if (JSON.stringify(canonical(current.positions)) !== JSON.stringify(canonical(args.p_expected_previous))) {
+        throw new Error('CONFLICT');
+      }
+      store.set(args.p_slug, { ...current, positions: args.p_positions });
+      return { slug: args.p_slug, positions: args.p_positions };
     },
     _store: store,
     _getCalls: () => getCalls,
@@ -132,11 +135,11 @@ function samplePlayers() {
   };
 }
 
-function makeSandbox(firestoreMock, leaguePlayers) {
+function makeSandbox(supabaseMock, leaguePlayers) {
   const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://example.test/' });
   const window = dom.window;
 
-  window.firebase = { firestore: () => firestoreMock };
+  window.SupabaseQuery = supabaseMock;
   window.LeagueData = { getAllPlayers: () => leaguePlayers };
   window.AdminActions = { addPlayer: () => { throw new Error('addPlayer should not be called by Phase 6 tests'); } };
   window.AuthBoundary = { requireAuth: () => {} };
@@ -144,6 +147,7 @@ function makeSandbox(firestoreMock, leaguePlayers) {
   window.normalizePlayerName = (n) => String(n || '').trim().toLowerCase();
 
   vm.createContext(window);
+  window.SupabaseSync = createSupabaseSyncFixture();
   vm.runInContext(utilsSrc, window, { filename: 'shared-utils.js' });
   vm.runInContext(src, window, { filename: 'nba2k-database.js' });
   vm.runInContext(
@@ -163,7 +167,7 @@ function makeSandbox(firestoreMock, leaguePlayers) {
 async function run() {
   console.log('Phase 6 — pure function tests');
   {
-    const { window } = makeSandbox(makeFirestoreMock({}), []);
+    const { window } = makeSandbox(makeSupabaseDatabaseMock({}), []);
     const { normalizeNba2kPositions, nba2kPositionsEqual, nba2kPositionStatus } = window;
 
     check('dedupes and orders canonically: ["PF","C","PF"] -> ["PF","C"]', () => {
@@ -228,14 +232,14 @@ async function run() {
     return V;
   }
 
-  async function loadedView({ leaguePlayers = [], firestoreMock } = {}) {
-    const fsMock = firestoreMock || makeFirestoreMock(samplePlayers());
-    const { window, document } = makeSandbox(fsMock, leaguePlayers);
+  async function loadedView({ leaguePlayers = [], supabaseMock } = {}) {
+    const dbMock = supabaseMock || makeSupabaseDatabaseMock(samplePlayers());
+    const { window, document } = makeSandbox(dbMock, leaguePlayers);
     const V = freshView(window);
     const container = document.createElement('div');
     document.body.appendChild(container);
     await V._load(container);
-    return { window, document, V, container, fsMock };
+    return { window, document, V, container, fsMock: dbMock };
   }
 
   function openDetail(window, document, V, container, slug) {
@@ -282,8 +286,8 @@ async function run() {
   });
 
   await checkAsync('4. remove a position: [PG,SG] -> [PG]', async () => {
-    const fsMock = makeFirestoreMock({ ...samplePlayers(), 'trae-young': { ...samplePlayers()['trae-young'], positions: ['PG', 'SG'] } });
-    const { window, document, V, container } = await loadedView({ firestoreMock: fsMock });
+    const fsMock = makeSupabaseDatabaseMock({ ...samplePlayers(), 'trae-young': { ...samplePlayers()['trae-young'], positions: ['PG', 'SG'] } });
+    const { window, document, V, container } = await loadedView({ supabaseMock: fsMock });
     const mount = openDetail(window, document, V, container, 'trae-young');
     checkboxFor(mount, 'SG').checked = false;
     mount.querySelector('#nba2kPosSaveBtn').click();
@@ -408,19 +412,18 @@ async function run() {
     eq(leaguePlayers[0].nba2kRef, 'already-promoted-1');
   });
 
-  await checkAsync('15/16. future promotion dropdown uses corrected positions, still requires explicit choice', async () => {
+  await checkAsync('15/16. retired promotion UI stays absent after a source position correction', async () => {
     const { window, document, V, container, fsMock } = await loadedView();
     let mount = openDetail(window, document, V, container, 'kristaps-porzingis'); // ["C","PF"]
     checkboxFor(mount, 'C').checked = false; // -> ["PF"]
     mount.querySelector('#nba2kPosSaveBtn').click();
     mount.querySelector('#nba2kPosConfirmBtn').click();
     await new Promise(r => setTimeout(r, 0));
-    // _openDetail was called again internally after save; re-fetch mount fresh
+    // _openDetail was called again internally after save; re-fetch mount fresh.
     mount = document.getElementById('nba2kDetailMount');
-    const promoSelect = mount.querySelector('#nba2kPromoPosition');
-    const options = Array.from(promoSelect.querySelectorAll('option')).map(o => o.value).filter(Boolean);
-    eq(options, ['PF']);
-    eq(promoSelect.value, '', 'promotion position must not be auto-selected');
+    ok(mount.querySelector('.nba2k-posedit'), 'the current source position editor remains available');
+    eq(fsMock._store.get('kristaps-porzingis').positions, ['PF']);
+    ok(!mount.querySelector('#nba2kPromoPosition'), 'the removed Draft Pool promotion form must not return');
   });
 
   await checkAsync('17. search/filter regression: position filter reflects updated data', async () => {
@@ -445,8 +448,8 @@ async function run() {
     for (let i = 0; i < 528; i++) players[`curr-${i}`] = { name: `Curr ${i}`, teamType: 'curr', overall: 70, positions: ['PG'] };
     for (let i = 0; i < 774; i++) players[`class-${i}`] = { name: `Class ${i}`, teamType: 'class', overall: 70, positions: ['SG'] };
     for (let i = 0; i < 455; i++) players[`allt-${i}`] = { name: `Allt ${i}`, teamType: 'allt', overall: 70, positions: ['C'] };
-    const fsMock = makeFirestoreMock(players);
-    const { window, document, V, container } = await loadedView({ firestoreMock: fsMock });
+    const fsMock = makeSupabaseDatabaseMock(players);
+    const { window, document, V, container } = await loadedView({ supabaseMock: fsMock });
     const mount = openDetail(window, document, V, container, 'curr-0');
     checkboxFor(mount, 'SG').checked = true;
     mount.querySelector('#nba2kPosSaveBtn').click();
@@ -472,17 +475,17 @@ async function run() {
     ok(mount.querySelector('.nba2k-badges-section'), 'badges section still renders');
   });
 
-  await checkAsync('20. duplicate-protection regression: name conflict still blocks promotion', async () => {
+  await checkAsync('20. the removed promotion UI does not offer a duplicate-name promotion action', async () => {
     const leaguePlayers = [{ name: 'Trae Young', position: 'PG', pool: 'green', overall: 90 }]; // no nba2kRef -> conflict
     const { window, document, V, container } = await loadedView({ leaguePlayers });
     const mount = openDetail(window, document, V, container, 'trae-young');
-    ok(mount.textContent.includes('An existing Draft Pool player with this name already exists'));
     ok(!mount.querySelector('#nba2kPromoOpenConfirm'), 'promotion form must not render on name conflict');
+    ok(!mount.querySelector('#nba2kPromoPosition'), 'the retired promotion form is absent');
   });
 
   await checkAsync('21. unknown teamType regression: promotion still blocked, position editor still works', async () => {
-    const fsMock = makeFirestoreMock({ 'weird-1': { name: 'Weird Guy', teamType: 'wat', overall: 70, positions: ['PG'] } });
-    const { window, document, V, container } = await loadedView({ firestoreMock: fsMock });
+    const fsMock = makeSupabaseDatabaseMock({ 'weird-1': { name: 'Weird Guy', teamType: 'wat', overall: 70, positions: ['PG'] } });
+    const { window, document, V, container } = await loadedView({ supabaseMock: fsMock });
     const mount = openDetail(window, document, V, container, 'weird-1');
     ok(mount.textContent.includes('Cannot determine pool eligibility'));
     // Position editor is independent of pool determinability.
@@ -494,14 +497,14 @@ async function run() {
     const mount = openDetail(window, document, V, container, 'trae-young');
     checkboxFor(mount, 'SG').checked = true;
     mount.querySelector('#nba2kPosSaveBtn').click();
-    const err = new Error('permission denied raw firebase text');
-    err.code = 'permission-denied';
-    fsMock._failNextGet(err);
+    const err = new Error('permission denied raw server text');
+    err.code = '42501';
+    fsMock._failNextUpdate(err);
     mount.querySelector('#nba2kPosConfirmBtn').click();
     await new Promise(r => setTimeout(r, 0));
     const text = mount.querySelector('#nba2kPosResult').textContent;
-    ok(text.includes("don't have permission"), 'should show friendly permission message');
-    ok(!text.includes('raw firebase text'), 'must not leak raw Firebase error text');
+    ok(text.includes('Unable to save positions'), 'position RPC failures use the generic safe message');
+    ok(!text.includes('raw server text'), 'must not leak raw server error text');
   });
 
   await checkAsync('23. network/update failure does not falsely report success', async () => {
@@ -530,11 +533,11 @@ async function run() {
     const text = mount.querySelector('#nba2kPosResult').textContent;
     ok(text.includes('updated elsewhere'), 'should warn about concurrent update');
     eq(fsMock._store.get('trae-young').positions, ['SG'], 'the other session\'s write must survive, not be overwritten');
-    eq(fsMock._updateCalls(), 0, 'no update should have been attempted');
+    eq(fsMock._updateCalls(), 1, 'the compare-and-swap RPC checks the server version atomically');
   });
 
   await checkAsync('missing document is handled with a friendly message', async () => {
-    const fsMock = makeFirestoreMock({});
+    const fsMock = makeSupabaseDatabaseMock({});
     // Load with a players list seeded manually (bypassing collection.get()
     // shape) to simulate a stale in-memory row whose doc has since been
     // deleted server-side.
@@ -566,10 +569,10 @@ async function run() {
   });
 
   await checkAsync('Data-quality indicator: complete vs missing, never inferred from other fields', async () => {
-    const fsMock = makeFirestoreMock({
+    const fsMock = makeSupabaseDatabaseMock({
       'no-pos-1': { name: 'No Position Guy', teamType: 'curr', overall: 99, positions: [], attributes: {}, badges: { list: [] } },
     });
-    const { window, document, V, container } = await loadedView({ firestoreMock: fsMock });
+    const { window, document, V, container } = await loadedView({ supabaseMock: fsMock });
     const mount = openDetail(window, document, V, container, 'no-pos-1');
     ok(mount.querySelector('.nba2k-posedit-quality-warn'), 'should flag missing position data even for a 99 OVR player');
     ok(mount.textContent.includes('Position missing'));

@@ -5,7 +5,7 @@
  *
  * Same pattern as tests_p7/p7_test.js (itself following tests_f6/f6_test.js
  * for data.js): load the real nba2k-database.js source in a vm sandbox with
- * a minimal fake DOM and an in-memory fake Firestore, so the actual join /
+ * a minimal fake DOM and an in-memory Supabase fixture, so the actual join /
  * count / filter / sort / removal logic runs unmodified.
  *
  * DOM SCOPE — matching the Phase 7 suite's own stated scope: this fake DOM
@@ -26,6 +26,8 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
+const { createSupabaseDatabaseFixture } = require('../tests/helpers/supabase-database-fixture');
 
 const srcPath = path.join(__dirname, '..', 'js', 'admin', 'nba2k-database.js');
 const src = fs.readFileSync(srcPath, 'utf8');
@@ -81,12 +83,12 @@ class FakeElement {
 }
 
 function makeSandbox() {
-  const firestoreWrites = [];  // { collection, id, action: 'set'|'delete', data }
+  const rpcWrites = []; // successful server-side pool mutations
   const nba2kPlayersDocs = {}; // in-memory nba2k_players, injected per-test
   const nba2k27Docs = {};      // in-memory nba2k27_pool
   const leagueMainWrites = []; // must stay empty for every Phase 8 scenario
   const addPlayerCalls = [];
-  const getCalls = { nba2k_players: 0, nba2k27_pool: 0 };
+  const dbFixture = createSupabaseDatabaseFixture({ players: nba2kPlayersDocs, pool: nba2k27Docs });
 
   const sandbox = {
     console,
@@ -99,51 +101,14 @@ function makeSandbox() {
     showToast: () => {},
     normalizePlayerName: (n) => String(n).trim().toLowerCase(),
     AuthBoundary: { requireAuth: () => {} },
-    LeagueData: { getAllPlayers: () => [] },
+    LeagueData: { getAllPlayers: () => [], getNBATeams: () => [], getNBATeam: () => null },
     AdminActions: {
       addPlayer: (...args) => { addPlayerCalls.push(args); return { id: 'pl_fake' }; },
     },
-    firebase: {
-      firestore: () => ({
-        collection: (name) => ({
-          get: () => {
-            if (name === 'nba2k_players') {
-              getCalls.nba2k_players++;
-              return Promise.resolve({
-                docs: Object.keys(nba2kPlayersDocs).map(id => ({ id, data: () => nba2kPlayersDocs[id] })),
-              });
-            }
-            if (name === 'nba2k27_pool') {
-              getCalls.nba2k27_pool++;
-              return Promise.resolve({
-                docs: Object.keys(nba2k27Docs).map(id => ({ id, data: () => nba2k27Docs[id] })),
-              });
-            }
-            if (name === 'league') {
-              leagueMainWrites.push({ read: true });
-              return Promise.resolve({ docs: [] });
-            }
-            return Promise.resolve({ docs: [] });
-          },
-          doc: (id) => ({
-            set: (data) => {
-              if (name === 'league') leagueMainWrites.push({ id, data });
-              if (name === 'nba2k27_pool') nba2k27Docs[id] = data;
-              firestoreWrites.push({ collection: name, id, action: 'set', data });
-              return Promise.resolve();
-            },
-            delete: () => {
-              if (name === 'league') leagueMainWrites.push({ id, action: 'delete' });
-              if (name === 'nba2k27_pool') delete nba2k27Docs[id];
-              firestoreWrites.push({ collection: name, id, action: 'delete' });
-              return Promise.resolve();
-            },
-          }),
-        }),
-      }),
-    },
+    SupabaseQuery: dbFixture,
   };
   vm.createContext(sandbox);
+  sandbox.SupabaseSync = createSupabaseSyncFixture();
   vm.runInContext(sharedUtilsSrc, sandbox, { filename: 'shared-utils.js' });
   vm.runInContext(src, sandbox, { filename: 'nba2k-database.js' });
   vm.runInContext(
@@ -153,7 +118,7 @@ function makeSandbox() {
     sandbox,
     { filename: 'export.js' }
   );
-  return { sandbox, firestoreWrites, nba2kPlayersDocs, nba2k27Docs, leagueMainWrites, addPlayerCalls, getCalls };
+  return { sandbox, rpcWrites, dbFixture, nba2kPlayersDocs, nba2k27Docs, leagueMainWrites, addPlayerCalls };
 }
 
 let pass = 0, fail = 0;
@@ -204,7 +169,7 @@ console.log('Phase 8 tests');
 
 // ── Loading: join + no repeat fetch ─────────────────────────────────────
 (async () => {
-  const { sandbox, nba2kPlayersDocs, nba2k27Docs, getCalls } = makeSandbox();
+  const { sandbox, dbFixture, nba2kPlayersDocs, nba2k27Docs } = makeSandbox();
   seedTypical(nba2kPlayersDocs, nba2k27Docs);
   const view = sandbox.Nba2k27PoolView;
   const container = new FakeElement('root');
@@ -226,8 +191,8 @@ console.log('Phase 8 tests');
   });
   await check('does not re-fetch nba2k_players/nba2k27_pool on a second render()', async () => {
     await view.render(new FakeElement('root2'));
-    assertEqual(getCalls.nba2k_players, 1, 'nba2k_players fetched exactly once');
-    assertEqual(getCalls.nba2k27_pool, 1, 'nba2k27_pool fetched exactly once');
+    assertEqual(dbFixture.selectCalls.filter(call => call.table === 'nba2k_players').length, 1, 'nba2k_players fetched exactly once');
+    assertEqual(dbFixture.selectCalls.filter(call => call.table === 'nba2k27_pool').length, 1, 'nba2k27_pool fetched exactly once');
   });
 })();
 
@@ -372,7 +337,7 @@ console.log('Phase 8 tests');
 
 // ── Removal ──────────────────────────────────────────────────────────────
 (async () => {
-  const { sandbox, nba2kPlayersDocs, nba2k27Docs, firestoreWrites, leagueMainWrites, addPlayerCalls } = makeSandbox();
+  const { sandbox, dbFixture, nba2kPlayersDocs, nba2k27Docs, leagueMainWrites, addPlayerCalls } = makeSandbox();
   seedTypical(nba2kPlayersDocs, nba2k27Docs);
   const view = sandbox.Nba2k27PoolView;
   const container = new FakeElement('root');
@@ -393,25 +358,26 @@ console.log('Phase 8 tests');
   });
   await check('cancel removal performs zero writes', () => {
     const confirmEl = container.querySelector('#nba2k27mgmtConfirm');
-    const before = firestoreWrites.length;
+    const before = dbFixture.rpcCalls.length;
     confirmEl.querySelector('#nba2k27mgmtCancelRemoveBtn').onclick();
-    assertEqual(firestoreWrites.length, before);
+    assertEqual(dbFixture.rpcCalls.length, before);
     assertTruthy(sandbox.Nba2kDatabaseView._pool27['trae-young'], 'entry still present after cancel');
   });
   await check('confirm removal performs exactly one delete', async () => {
     view._showRemoveConfirm(container, row);
     const confirmEl = container.querySelector('#nba2k27mgmtConfirm');
-    const before = firestoreWrites.length;
+    const before = dbFixture.rpcCalls.length;
     await confirmEl.querySelector('#nba2k27mgmtConfirmRemoveBtn').onclick();
     await tick();
-    const newWrites = firestoreWrites.slice(before);
+    const newWrites = dbFixture.rpcCalls.slice(before);
     assertEqual(newWrites.length, 1, 'exactly one write op');
-    assertEqual(newWrites[0].action, 'delete');
+    assertEqual(newWrites[0].name, 'remove_nba2k27_pool_player');
+    assertEqual(JSON.stringify(newWrites[0].args), JSON.stringify({ p_slug: 'trae-young' }));
   });
   await check('delete targets only nba2k27_pool/<slug>', () => {
-    const del = firestoreWrites[firestoreWrites.length - 1];
-    assertEqual(del.collection, 'nba2k27_pool');
-    assertEqual(del.id, 'trae-young');
+    const del = dbFixture.rpcCalls[dbFixture.rpcCalls.length - 1];
+    assertEqual(del.name, 'remove_nba2k27_pool_player');
+    assertEqual(del.args.p_slug, 'trae-young');
   });
   await check('source nba2k_players/<slug> remains untouched', () => {
     assertTruthy(nba2kPlayersDocs['trae-young'], 'source doc still present');

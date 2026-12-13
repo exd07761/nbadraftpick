@@ -5,27 +5,20 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
 const root = path.join(__dirname, '..');
 const dataSource = fs.readFileSync(path.join(root, 'js', 'data.js'), 'utf8');
 const rosterSource = fs.readFileSync(path.join(root, 'js', 'admin', 'roster.js'), 'utf8');
 
 const dataContext = {
-  console, window: { USE_SUPABASE_SYNC: true },
-  SupabaseSync: {
-    getCache() { return activeCache; },
-    save(value) { activeCache = value; },
-  },
-  firebase: { firestore: () => ({ collection: () => ({ doc: () => ({ onSnapshot() {}, set() { return Promise.resolve(); } }) }) }) },
-  showToast() {},
+  console, showToast() {},
 };
 let activeCache;
 vm.createContext(dataContext);
-vm.runInContext(dataSource + '\nthis.LeagueData=LeagueData; this.AdminActions=AdminActions; this.FirebaseSync=FirebaseSync; this.getDefaultData=getDefaultData;', dataContext);
+dataContext.SupabaseSync = createSupabaseSyncFixture();
+vm.runInContext(dataSource + '\nthis.LeagueData=LeagueData; this.AdminActions=AdminActions; this.SupabaseSync=SupabaseSync; this.getDefaultData=getDefaultData;', dataContext);
 activeCache = dataContext.getDefaultData();
-// Model the migration regression: Supabase is authoritative while Firebase
-// has an empty cache that must not affect the Manual Roster Edit UI.
-dataContext.FirebaseSync.getCache = () => dataContext.getDefaultData();
-dataContext.FirebaseSync.save = () => {};
+dataContext.SupabaseSync.setCache(activeCache);
 
 const season = dataContext.AdminActions.createSeason('Manual Joker Improvements Regression');
 const participant = dataContext.AdminActions.addParticipant(season.id, 'Joker Test');
@@ -35,6 +28,7 @@ const firstFour = ['PG', 'SG', 'SF', 'PF'].map((position, i) => dataContext.Admi
 const second = dataContext.AdminActions.addPlayer({ name: 'Second Candidate', position: 'C', overall: 81, pool: 'green' });
 const third = dataContext.AdminActions.addPlayer({ name: 'Third Candidate', position: 'C', overall: 82, pool: 'green' });
 const fourth = dataContext.AdminActions.addPlayer({ name: 'Fourth Candidate', position: 'SF', overall: 83, pool: 'blue' });
+activeCache = dataContext.SupabaseSync.getCache();
 const savedSeason = activeCache.seasons[season.id];
 savedSeason.rostersInitialized = true;
 savedSeason.ratingCap = 875;
@@ -55,9 +49,10 @@ savedSeason.currentRosters = {
 };
 dataContext.SupabaseSync.save(activeCache);
 
-const rosterNow = () => activeCache.seasons[season.id].currentRosters[participant.id];
+const currentData = () => dataContext.SupabaseSync.getCache();
+const rosterNow = () => currentData().seasons[season.id].currentRosters[participant.id];
 const rosterBefore = () => JSON.stringify(rosterNow());
-const historyBefore = JSON.stringify(activeCache.seasons[season.id].playerDraftPicks);
+const historyBefore = JSON.stringify(currentData().seasons[season.id].playerDraftPicks);
 const ovrBefore = dataContext.LeagueData.getCurrentRoster(season.id, participant.id)
   .reduce((sum, entry) => sum + entry.player.overall, 0);
 assert.throws(() => dataContext.AdminActions.designateJoker(
@@ -78,7 +73,7 @@ const uiContext = {
     return confirmResult;
   } },
   AuthBoundary: { requireAuth() {} },
-  FirebaseSync: { getCache: () => dataContext.getDefaultData() },
+  SupabaseSync: dataContext.SupabaseSync,
   AdminApp: { renderView() {} },
   LeagueData: dataContext.LeagueData,
   escapeHtml(value) { return String(value ?? ''); },
@@ -99,8 +94,8 @@ view._bindManualEditActions(container, season);
 const activeRosterBeforeConfirmation = dataContext.LeagueData.getCurrentRoster(season.id, participant.id);
 assert.equal(activeRosterBeforeConfirmation.filter(entry => entry.isJoker).length, 1,
   'active Supabase roster contains one existing Joker');
-assert.equal(dataContext.FirebaseSync.getCache().seasons[season.id], undefined,
-  'Firebase cache is empty while Supabase has the roster');
+assert.equal(dataContext.SupabaseSync.getCache().seasons[season.id].currentRosters[participant.id].length, 7,
+  'the Supabase-backed cache contains the roster rendered by the admin view');
 const beforeCancel = rosterBefore();
 confirmButton.onclick();
 assert.equal(confirmCount, 1, 'a second Joker prompts for confirmation');
@@ -110,7 +105,7 @@ confirmResult = true;
 confirmButton.onclick();
 assert.equal(rosterNow().filter(entry => entry.isJoker).length, 2, 'confirmation preserves the first Joker and assigns the second');
 assert.equal(rosterNow().find(entry => entry.playerId === second.id).jokerOriginalPosition, 'PF');
-assert.equal(JSON.stringify(activeCache.seasons[season.id].playerDraftPicks), historyBefore);
+assert.equal(JSON.stringify(currentData().seasons[season.id].playerDraftPicks), historyBefore);
 assert.equal(confirmCount, 2);
 assert.deepEqual(toasts.at(-1), { message: 'Joker Swap applied.', type: 'success' },
   'confirmation completes successfully without a caught handler error');
@@ -134,7 +129,7 @@ assert.equal(restored.source, 'manual');
 assert.equal(restored.draftSlot, null);
 assert.equal(restored.rosterPosition, 'PF', 'saved original assigned position is restored exactly');
 assert.equal(roster.filter(entry => entry.isJoker).length, 1, 'removing one Joker leaves the other untouched');
-assert.equal(JSON.stringify(activeCache.seasons[season.id].playerDraftPicks), historyBefore);
+assert.equal(JSON.stringify(currentData().seasons[season.id].playerDraftPicks), historyBefore);
 assert.equal(dataContext.LeagueData.getCurrentRoster(season.id, participant.id).reduce((sum, entry) => sum + entry.player.overall, 0), ovrBefore);
 assert.ok(ovrBefore <= 875);
 
@@ -162,5 +157,5 @@ dataContext.AdminActions.manualRemoveJoker(season.id, participant.id, firstFour[
 const legacyRestored = rosterNow().find(entry => entry.playerId === firstFour[0].id);
 assert.equal(legacyRestored.isJoker, undefined);
 assert.equal(legacyRestored.rosterPosition, 'PG', 'legacy fallback uses canonical player position');
-assert.equal(JSON.stringify(activeCache.seasons[season.id].playerDraftPicks), historyBefore);
+assert.equal(JSON.stringify(currentData().seasons[season.id].playerDraftPicks), historyBefore);
 console.log('Manual Joker improvements: confirmation, cancellation, multi-Joker override, position restoration, draft isolation, OVR, and cap checks passed.');

@@ -109,9 +109,17 @@ function tradesSandbox() {
 // LeagueData.getSwapEligibleReplacements(seasonId, 'white').
 function leagueDataSandbox(opts = {}) {
   const { leagueSeasons = {}, leaguePlayers = {} } = opts;
-  const leagueDoc = { exists: true, data: () => ({ seasons: leagueSeasons, players: leaguePlayers, settings: {} }), metadata: { hasPendingWrites: false } };
   const sandbox = {
     console,
+    SupabaseSync: {
+      _cache: { seasons: leagueSeasons, players: leaguePlayers, settings: {} },
+      init() { return Promise.resolve(); },
+      getCache() { return this._cache; },
+      save(data) { this._cache = data; },
+      saveAndConfirm(data) { this._cache = data; return Promise.resolve(data); },
+      waitForPendingSave() { return Promise.resolve(); },
+      onRemoteChange() { return () => {}; },
+    },
     escapeHtml: (s) => String(s),
     showToast: () => {},
     normalizePlayerName: (n) => String(n).trim().toLowerCase(),
@@ -119,24 +127,13 @@ function leagueDataSandbox(opts = {}) {
     document: { body: { contains: () => true } },
     CORE_POSITIONS: ['PG', 'SG', 'SF', 'PF', 'C'],
     NBA2K_OVERALL_FILTERS: [],
-    firebase: {
-      firestore: () => ({
-        collection: (name) => {
-          if (name === 'league') {
-            return { doc: () => ({ onSnapshot: (onNext) => { onNext(leagueDoc); return () => {}; } }) };
-          }
-          return { get: () => Promise.resolve({ docs: [] }) };
-        },
-        enablePersistence: () => Promise.resolve(),
-      }),
-    },
   };
   vm.createContext(sandbox);
   vm.runInContext(dataSrc, sandbox, { filename: 'data.js' });
   vm.runInContext(sharedUtilsSrc, sandbox, { filename: 'shared-utils.js' });
   vm.runInContext(adminNba2kDbSrc, sandbox, { filename: 'nba2k-database.js' });
-  vm.runInContext('this.FirebaseSync = FirebaseSync; this.LeagueData = LeagueData;', sandbox, { filename: 'export.js' });
-  sandbox.FirebaseSync.init();
+  vm.runInContext('this.ActiveSync = ActiveSync; this.LeagueData = LeagueData;', sandbox, { filename: 'export.js' });
+  sandbox.SupabaseSync.init();
   return sandbox.LeagueData;
 }
 
@@ -280,7 +277,9 @@ console.log('Phase D1 — White Pool UI tests');
       'public draft board missing the White tab');
   });
   await test('16. [structure] Public Players page (views/players.js) buckets and tabs White', () => {
-    assert.ok(publicPlayersSrc.includes("filter((e) => e.pool === 'white')"), 'players.js should bucket a white array');
+    assert.ok(publicPlayersSrc.includes("['white', 'Classic']") &&
+      publicPlayersSrc.includes('filtered.filter((entry) => entry.pool === pool)'),
+    'players.js should include White in its pool-specific render groups');
     assert.ok(publicPlayersSrc.includes('data-pool="white"'), 'players.js missing the White tab');
     assert.ok(publicPlayersSrc.includes('pool-info-white'), 'players.js missing the White pool-info card');
   });

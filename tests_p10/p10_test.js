@@ -4,10 +4,8 @@
  * (js/admin/nba2k-database.js: `nba2k27PoolForTeamType`, the White pool
  * addition, and `Nba2k27PoolView._runInitialization`/`_computeInitPreview`).
  *
- * Same vm-sandbox pattern as tests_p7/p8/p9. The fake Firestore here adds
- * a `batch()` implementation (queued `.set()` calls applied on `.commit()`)
- * so the real batched-write / dynamic-chunking code path runs unmodified,
- * plus an optional failure injection to exercise the error-count path.
+ * Supabase-backed relational fixture exercises real paginated reads and
+ * the atomic initialize_nba2k27_pool RPC used by production.
  *
  * DATASET NOTE: `nba2k-all-players.json` (referenced in the Phase 10 brief
  * and in `js/admin/nba2k-import.js`'s own upload-screen copy) is a file
@@ -27,6 +25,8 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
+const { createSupabaseDatabaseFixture } = require('../tests/helpers/supabase-database-fixture');
 const { execFileSync } = require('child_process');
 
 const srcPath = path.join(__dirname, '..', 'js', 'admin', 'nba2k-database.js');
@@ -78,36 +78,12 @@ class FakeElement {
 }
 
 function makeSandbox(opts = {}) {
-  const firestoreWrites = [];
   const nba2kPlayersDocs = {};
   const nba2k27Docs = {};
   const leagueMainWrites = [];
   const addPlayerCalls = [];
-  let batchCallCount = 0;
-  const failBatchOnCall = opts.failBatchOnCall || null; // 1-based call index to reject, or null
-
-  function applyWrite(collectionName, id, action, data) {
-    if (collectionName === 'league') leagueMainWrites.push({ id, action, data });
-    if (collectionName === 'nba2k27_pool') {
-      if (action === 'delete') delete nba2k27Docs[id];
-      else nba2k27Docs[id] = data;
-    }
-    if (collectionName === 'nba2k_players') {
-      if (action === 'delete') delete nba2kPlayersDocs[id];
-      else if (action === 'update') nba2kPlayersDocs[id] = Object.assign({}, nba2kPlayersDocs[id], data);
-      else nba2kPlayersDocs[id] = data;
-    }
-    firestoreWrites.push({ collection: collectionName, id, action, data });
-  }
-
-  function makeDocRef(collectionName, id) {
-    return {
-      id,
-      set: (data) => { applyWrite(collectionName, id, 'set', data); return Promise.resolve(); },
-      update: (data) => { applyWrite(collectionName, id, 'update', data); return Promise.resolve(); },
-      delete: () => { applyWrite(collectionName, id, 'delete', null); return Promise.resolve(); },
-    };
-  }
+  const dbFixture = createSupabaseDatabaseFixture({ players: nba2kPlayersDocs, pool: nba2k27Docs });
+  if (opts.failInitialization) dbFixture.failRpc('initialize_nba2k27_pool', new Error('simulated RPC failure'));
 
   const sandbox = {
     console,
@@ -124,38 +100,13 @@ function makeSandbox(opts = {}) {
     AdminActions: {
       addPlayer: (...args) => { addPlayerCalls.push(args); return { id: 'pl_fake' }; },
     },
-    firebase: {
-      firestore: () => ({
-        collection: (name) => ({
-          get: () => {
-            if (name === 'nba2k_players') {
-              return Promise.resolve({ docs: Object.keys(nba2kPlayersDocs).map(id => ({ id, data: () => nba2kPlayersDocs[id] })) });
-            }
-            if (name === 'nba2k27_pool') {
-              return Promise.resolve({ docs: Object.keys(nba2k27Docs).map(id => ({ id, data: () => nba2k27Docs[id] })) });
-            }
-            return Promise.resolve({ docs: [] });
-          },
-          doc: (id) => makeDocRef(name, id),
-        }),
-        batch: () => {
-          const ops = [];
-          return {
-            set: (ref, data) => { ops.push({ ref, data }); },
-            commit: () => {
-              batchCallCount++;
-              if (failBatchOnCall && batchCallCount === failBatchOnCall) {
-                return Promise.reject(Object.assign(new Error('simulated batch failure'), { code: 'unavailable' }));
-              }
-              for (const op of ops) op.ref.set(op.data);
-              return Promise.resolve();
-            },
-          };
-        },
-      }),
-    },
   };
   vm.createContext(sandbox);
+  sandbox.SupabaseSync = createSupabaseSyncFixture();
+  sandbox.SupabaseQuery = {
+    select: (table, buildQuery) => dbFixture.select(table, buildQuery),
+    callWriteRpc: (name, args) => dbFixture.callWriteRpc(name, args),
+  };
   vm.runInContext(sharedUtilsSrc, sandbox, { filename: 'shared-utils.js' });
   vm.runInContext(src, sandbox, { filename: 'nba2k-database.js' });
   vm.runInContext(
@@ -168,8 +119,7 @@ function makeSandbox(opts = {}) {
     { filename: 'export.js' }
   );
   return {
-    sandbox, firestoreWrites, nba2kPlayersDocs, nba2k27Docs, leagueMainWrites, addPlayerCalls,
-    getBatchCallCount: () => batchCallCount,
+    sandbox, dbFixture, nba2kPlayersDocs, nba2k27Docs, leagueMainWrites, addPlayerCalls,
   };
 }
 
@@ -195,7 +145,7 @@ function assertDeepEqual(actual, expected, msg) {
 // nba2k-all-players.json (see file header). Defaults to the documented
 // 528/455/774 breakdown (total 1,757) but every count is a parameter, so
 // the same builder also produces small fixtures and >500-record datasets
-// for the batch-chunking test.
+// for the atomic RPC test.
 function buildDataset({ curr = 528, allt = 455, classics = 774, unknown = 0, extraFields = {} } = {}) {
   const docs = {};
   for (let i = 0; i < curr; i++) {
@@ -235,7 +185,7 @@ console.log('Phase 10 tests');
 // ── Full realistic-scale run: 528/455/774, unknown skipped ──────────────
 (async () => {
   const dataset = buildDataset({ unknown: 3 }); // 528+455+774+3 = 1,760 total source docs
-  const { sandbox, nba2kPlayersDocs, nba2k27Docs, leagueMainWrites, addPlayerCalls, firestoreWrites, getBatchCallCount } =
+  const { sandbox, dbFixture, nba2kPlayersDocs, nba2k27Docs, leagueMainWrites, addPlayerCalls } =
     makeSandbox();
   Object.assign(nba2kPlayersDocs, dataset);
   const view = sandbox.Nba2k27PoolView;
@@ -272,15 +222,17 @@ console.log('Phase 10 tests');
     assertEqual(counts.white, 774);
   });
 
-  await check('26. batch processing chunks dynamically at the Firestore 500-op limit', () => {
-    // 1,757 writes / 500 per batch = 4 batch.commit() calls (500*3 + 257).
-    assertEqual(getBatchCallCount(), 4);
+  await check('26. initialization sends the complete plan through one atomic Supabase RPC', () => {
+    const calls = dbFixture.rpcCalls.filter(call => call.name === 'initialize_nba2k27_pool');
+    assertEqual(calls.length, 1);
+    assertEqual(calls[0].args.p_players.length, 1757);
+    assertDeepEqual(calls[0].args.p_players[0], { slug: 'allt-0', pool: 'blue', position: 'UNASSIGNED' });
   });
 
   await check('14. zero league/main writes', () => assertEqual(leagueMainWrites.length, 0));
   await check('15. zero AdminActions.addPlayer() calls', () => assertEqual(addPlayerCalls.length, 0));
   await check('16. zero nba2k_players writes', () => {
-    assertEqual(firestoreWrites.filter(w => w.collection === 'nba2k_players').length, 0);
+    assertEqual(dbFixture.rpcCalls.filter(call => call.name !== 'initialize_nba2k27_pool').length, 0);
   });
   await check('17. no pl_* IDs created anywhere in nba2k27_pool', () => {
     assertTruthy(Object.keys(nba2k27Docs).every(id => !id.startsWith('pl_')));
@@ -294,7 +246,7 @@ console.log('Phase 10 tests');
   // ── Idempotent second run ──────────────────────────────────────────
   await check('9. second initialization is idempotent (no new docs, no changed pools)', async () => {
     const beforeKeys = Object.keys(nba2k27Docs).length;
-    const beforeBatchCalls = getBatchCallCount();
+    const beforeRpcCalls = dbFixture.rpcCalls.length;
     await view._runInitialization(container);
     const r = view._initResult;
     assertEqual(r.created, 0);
@@ -302,8 +254,7 @@ console.log('Phase 10 tests');
     assertEqual(r.alreadyCorrect, 1757);
     assertEqual(Object.keys(nba2k27Docs).length, beforeKeys, '13. no duplicate documents created');
     // Every record was already correct, so the write plan was empty —
-    // zero NEW batch.commit() calls should have been issued at all.
-    assertEqual(getBatchCallCount(), beforeBatchCalls, '27. re-running performs no redundant writes');
+    assertEqual(dbFixture.rpcCalls.length, beforeRpcCalls, '27. re-running performs no redundant writes');
   });
 
   await check('28. source player attributes/positions remain untouched by initialization', () => {
@@ -389,24 +340,26 @@ console.log('Phase 10 tests');
   });
 })();
 
-// ── Error accounting (partial-batch failure) ────────────────────────────
+// ── Atomic RPC failure accounting ───────────────────────────────────────
 (async () => {
-  const dataset = buildDataset({ curr: 600, allt: 0, classics: 0 }); // 600 -> 2 batches of 500/100
-  const { sandbox, nba2kPlayersDocs, nba2k27Docs } = makeSandbox({ failBatchOnCall: 2 });
+  const dataset = buildDataset({ curr: 600, allt: 0, classics: 0 });
+  const { sandbox, dbFixture, nba2kPlayersDocs, nba2k27Docs } = makeSandbox({ failInitialization: true });
   Object.assign(nba2kPlayersDocs, dataset);
   const view = sandbox.Nba2k27PoolView;
   const container = new FakeElement('root');
   await view.render(container);
   await view._runInitialization(container);
 
-  await check('a failed batch is accounted for in the error count, not silently dropped', () => {
+  await check('a failed initialize RPC accounts for the entire atomic plan and surfaces the error', () => {
     const r = view._initResult;
-    assertEqual(r.created, 500, 'first batch succeeded');
-    assertEqual(r.errors, 100, 'second (failed) batch counted as errors, not silently lost');
+    assertEqual(r.created, 0, 'an atomic RPC cannot partially create rows');
+    assertEqual(r.errors, 600, 'every planned row is accounted for as failed');
     assertTruthy(r.errorMessage, 'an error message is surfaced');
+    assertEqual(dbFixture.rpcCalls.filter(call => call.name === 'initialize_nba2k27_pool').length, 1);
   });
-  await check('the successful first batch is still reflected in the cache/collection', () => {
-    assertEqual(Object.keys(nba2k27Docs).length, 500);
+  await check('an atomic RPC failure leaves the pool table/cache unchanged', () => {
+    assertEqual(Object.keys(nba2k27Docs).length, 0);
+    assertEqual(Object.keys(sandbox.Nba2kDatabaseView._pool27 || {}).length, 0);
   });
 })();
 
@@ -465,7 +418,7 @@ console.log('Phase 10 tests');
 
 // ── Phase 6/7 spot checks (full suites re-run below) ────────────────────
 (async () => {
-  const { sandbox, nba2kPlayersDocs, nba2k27Docs, firestoreWrites } = makeSandbox();
+  const { sandbox, nba2kPlayersDocs, nba2k27Docs, dbFixture } = makeSandbox();
 
   await check('20. Phase 6 position whitelist/normalization unchanged', () => {
     assertDeepEqual(sandbox.NBA2K_VALID_POSITIONS, ['PG', 'SG', 'SF', 'PF', 'C']);
@@ -487,7 +440,7 @@ console.log('Phase 10 tests');
     mount.querySelector('#nba2k27AddBtn').onclick();
     await mount.querySelector('#nba2k27ConfirmAddBtn').onclick();
     assertEqual(nba2k27Docs['classic-1'].pool, 'white');
-    assertTruthy(firestoreWrites.every(w => w.collection === 'nba2k27_pool'), 'Phase 7 add still writes only nba2k27_pool');
+    assertTruthy(dbFixture.rpcCalls.every(call => call.name === 'add_nba2k27_pool_player'), 'Phase 7 add uses the authorized pool RPC');
   });
 })();
 

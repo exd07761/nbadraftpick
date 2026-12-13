@@ -26,6 +26,7 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
 
 const dataJsPath = path.join(__dirname, '..', 'js', 'data.js');
 const dataSrc = fs.readFileSync(dataJsPath, 'utf8');
@@ -47,17 +48,18 @@ function makeSandbox() {
     showToast: () => {},
   };
   vm.createContext(sandbox);
+  sandbox.SupabaseSync = createSupabaseSyncFixture();
   vm.runInContext(dataSrc, sandbox, { filename: 'data.js' });
   vm.runInContext(
     'this.LeagueData = LeagueData; this.AdminActions = AdminActions; ' +
-    'this.FirebaseSync = FirebaseSync; this.getDefaultData = getDefaultData;',
+    'this.SupabaseSync = SupabaseSync; this.getDefaultData = getDefaultData;',
     sandbox,
     { filename: 'export.js' }
   );
 
   let cache = sandbox.getDefaultData();
-  sandbox.FirebaseSync.getCache = () => cache;
-  sandbox.FirebaseSync.save = (data) => { cache = data; };
+  sandbox.SupabaseSync.getCache = () => cache;
+  sandbox.SupabaseSync.save = (data) => { cache = data; };
 
   return sandbox;
 }
@@ -108,7 +110,7 @@ function buildScenario(sandbox) {
   const plainAddPlayer = AdminActions.addPlayer({ name: 'Plain Add SF', position: 'SF', overall: 80, pool: 'green' });
   const swapPlayer = AdminActions.addPlayer({ name: 'Swap PF', position: 'PF', overall: 80, pool: 'green' });
 
-  const cache = sandbox.FirebaseSync.getCache();
+  const cache = sandbox.SupabaseSync.getCache();
   const s = cache.seasons[seasonId];
   s.rostersInitialized = true;
   s.currentRosters = {
@@ -161,7 +163,7 @@ console.log('Joker Eligibility for Plain Manual Additions -- regression tests\n'
     AdminActions.designateJoker(seasonId, participant.id, draftedPlayer.id, 'PG');
   });
   check('designation actually recorded isJoker on the roster entry', () => {
-    const cache = sandbox.FirebaseSync.getCache();
+    const cache = sandbox.SupabaseSync.getCache();
     const entry = cache.seasons[seasonId].currentRosters[participant.id].find((e) => e.playerId === draftedPlayer.id);
     assertTrue(entry.isJoker === true, 'expected isJoker to be true after designateJoker');
   });
@@ -177,7 +179,7 @@ console.log('Joker Eligibility for Plain Manual Additions -- regression tests\n'
     AdminActions.designateJoker(seasonId, participant.id, fillSlotPlayer.id, 'SG');
   });
   check('designation actually recorded isJoker on the roster entry', () => {
-    const cache = sandbox.FirebaseSync.getCache();
+    const cache = sandbox.SupabaseSync.getCache();
     const entry = cache.seasons[seasonId].currentRosters[participant.id].find((e) => e.playerId === fillSlotPlayer.id);
     assertTrue(entry.isJoker === true, 'expected isJoker to be true after designateJoker');
   });
@@ -193,12 +195,12 @@ console.log('Joker Eligibility for Plain Manual Additions -- regression tests\n'
     AdminActions.designateJoker(seasonId, participant.id, plainAddPlayer.id, 'SF');
   });
   check('designation actually recorded isJoker on the roster entry', () => {
-    const cache = sandbox.FirebaseSync.getCache();
+    const cache = sandbox.SupabaseSync.getCache();
     const entry = cache.seasons[seasonId].currentRosters[participant.id].find((e) => e.playerId === plainAddPlayer.id);
     assertTrue(entry.isJoker === true, 'expected isJoker to be true after designateJoker');
   });
   check('draftSlot remains null after designation (no fake slot invented)', () => {
-    const cache = sandbox.FirebaseSync.getCache();
+    const cache = sandbox.SupabaseSync.getCache();
     const entry = cache.seasons[seasonId].currentRosters[participant.id].find((e) => e.playerId === plainAddPlayer.id);
     assertTrue(entry.draftSlot === null, `expected draftSlot to remain null, got ${JSON.stringify(entry.draftSlot)}`);
   });
@@ -227,7 +229,7 @@ function buildSecondJokerScenario(firstFourPools = ['green', 'green', 'green', '
   }));
   const second = AdminActions.addPlayer({ name: 'Second Joker Candidate', position: 'C', overall: 81, pool: 'green' });
   const third = AdminActions.addPlayer({ name: 'Third Joker Candidate', position: 'C', overall: 82, pool: 'green' });
-  const s = sandbox.FirebaseSync.getCache().seasons[season.id];
+  const s = sandbox.SupabaseSync.getCache().seasons[season.id];
   s.rostersInitialized = true;
   s.ratingCap = 875;
   s.playerDraftPicks = openingPicks.map((p, i) => ({
@@ -254,7 +256,7 @@ function buildSecondJokerScenario(firstFourPools = ['green', 'green', 'green', '
     .rosterEntries.reduce((sum, e) => sum + e.player.overall, 0);
   check('Manual Edit Roster adds an eligible second Joker and preserves the first', () => {
     AdminActions.designateJoker(seasonId, participant.id, second.id, 'C', { bypassRosterRules: true });
-    const roster = sandbox.FirebaseSync.getCache().seasons[seasonId].currentRosters[participant.id];
+    const roster = sandbox.SupabaseSync.getCache().seasons[seasonId].currentRosters[participant.id];
     assertTrue(roster.filter((e) => e.isJoker).length === 2, 'expected two Joker flags');
     assertTrue(roster.find((e) => e.playerId === openingPicks[0].id).isJoker, 'first Joker must remain designated');
     assertTrue(roster.find((e) => e.playerId === second.id).isJoker, 'eligible second player must be designated');
@@ -278,7 +280,7 @@ function buildSecondJokerScenario(firstFourPools = ['green', 'green', 'green', '
       seasonId, participant.id, second.id, 'C', { bypassRosterRules: true }
     ));
     assertTrue(/first four picks are all Green Pool players/.test(err.message), `unexpected error: ${err.message}`);
-    const roster = sandbox.FirebaseSync.getCache().seasons[seasonId].currentRosters[participant.id];
+    const roster = sandbox.SupabaseSync.getCache().seasons[seasonId].currentRosters[participant.id];
     assertTrue(roster.filter((e) => e.isJoker).length === 1, 'rejection must preserve the original Joker');
   });
 }

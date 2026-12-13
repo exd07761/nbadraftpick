@@ -1,17 +1,15 @@
 'use strict';
 /**
  * Verifies:
- *  - The new phased Blue Pool draft rule (max 3 Blue in own picks 1-5,
- *    max 2 ADDITIONAL Blue in own picks 6-10, 5 total max) in
+ *  - The phased Blue Pool draft rule (max 3 Blue in own picks 1-5,
+ *    then a dynamic Phase 2 allowance up to 5 total) in
  *    AdminActions.makeDraftPick.
  *  - Complete removal of the old 10th-pick Blue rule/fee (Rule D).
  *  - Blue+Joker interaction: a Blue Joker counts as one Blue; a Green
  *    Joker never affects the Blue count; Joker itself adds no fee.
- *  - RED/YELLOW classification persistence: a player's ORIGINAL
- *    classification survives being swapped back into the available pool,
- *    and evaluateSwap/commitSwap enforce "RED only swaps with RED,
- *    YELLOW only with YELLOW" using each player's BASE classification
- *    (ignoring any Joker/PINK overlay).
+ *  - Draft classification history remains stable across swaps. Current
+ *    product rules reserve drafted players from replacement pools and
+ *    allow RED/YELLOW mismatches during swaps.
  *
  * Loads the REAL js/data.js in a vm sandbox (same pattern as the other
  * data.js-backed suites in this repo).
@@ -47,26 +45,21 @@ function test(name, fn) {
 }
 
 function makeSandbox(seasonData, playersData) {
-  const dataDoc = { exists: true, data: () => ({ seasons: seasonData, players: playersData || {}, settings: {} }), metadata: { hasPendingWrites: false } };
+  const cache = { seasons: seasonData, players: playersData || {}, settings: {} };
   const sandbox = {
     console,
     window: { USE_SUPABASE_SYNC: false },
-    firebase: {
-      firestore: () => ({
-        collection: () => ({
-          doc: () => ({
-            onSnapshot: (onNext) => { onNext(dataDoc); return () => {}; },
-            set: () => Promise.resolve(),
-          }),
-        }),
-        enablePersistence: () => Promise.resolve(),
-      }),
+    SupabaseSync: {
+      init() { return Promise.resolve(); }, getCache() { return cache; },
+      save(data) { Object.assign(cache, JSON.parse(JSON.stringify(data))); },
+      saveAndConfirm(data) { this.save(data); return Promise.resolve(data); },
+      waitForPendingSave() { return Promise.resolve(); }, onRemoteChange() { return () => {}; },
     },
   };
   vm.createContext(sandbox);
   vm.runInContext(src, sandbox, { filename: 'data.js' });
-  vm.runInContext('this.FirebaseSync = FirebaseSync; this.LeagueData = LeagueData; this.AdminActions = AdminActions;', sandbox, { filename: 'export.js' });
-  sandbox.FirebaseSync.init();
+  vm.runInContext('this.ActiveSync = ActiveSync; this.LeagueData = LeagueData; this.AdminActions = AdminActions;', sandbox, { filename: 'export.js' });
+  sandbox.SupabaseSync.init();
   return { LeagueData: sandbox.LeagueData, AdminActions: sandbox.AdminActions };
 }
 
@@ -149,35 +142,45 @@ test('2/3. Maximum 3 Blue during picks 1-5; a 4th Blue in picks 1-5 is rejected'
   assert.strictEqual(r.participantId, 'p1');
 });
 
-test('4/5. Picks 6-10: up to 2 additional Blue allowed (1st of phase 2)', () => {
-  const { seasons, players } = freshSeasonFixture();
-  ['b0', 'b1', 'b2'].forEach((id, i) => { players[id] = player(id, { position: ['PG', 'SG', 'SF'][i], overall: 85, pool: 'blue' }); });
-  players.g0 = player('g0', { position: 'PF', overall: 80, pool: 'green' });
-  players.g1 = player('g1', { position: 'C', overall: 80, pool: 'green' });
-  players.b3 = player('b3', { position: 'PG', overall: 85, pool: 'blue' });
-  // p1's first 5 own picks: 3 Blue + 2 Green (phase 1 complete, mandatory five done).
-  seasons.s1.playerDraftPicks = seedForP1Turn(players, ['b0', 'b1', 'b2', 'g0', 'g1']);
-  const { AdminActions } = makeSandbox(seasons, players);
-  const r = AdminActions.makeDraftPick('s1', 'b3'); // p1's 6th own pick, 4th total Blue — 1st of phase 2
-  assert.strictEqual(r.participantId, 'p1');
-});
+function assertPhase2BlueAllowance(phase1BlueCount, expectedAllowance) {
+  const positions = ['PG', 'SG', 'SF', 'PF', 'C'];
+  const phase2Positions = positions.slice(phase1BlueCount).concat(positions.slice(0, phase1BlueCount));
+  function attemptPhase2Pick(priorPhase2Count) {
+    const { seasons, players } = freshSeasonFixture();
+    const phase1Ids = positions.map((position, index) => {
+      const id = `phase1_${phase1BlueCount}_${index}`;
+      players[id] = player(id, { position, overall: 80, pool: index < phase1BlueCount ? 'blue' : 'green' });
+      return id;
+    });
+    const priorPhase2Ids = Array.from({ length: priorPhase2Count }, (_, index) => {
+      const id = `phase2_${phase1BlueCount}_${index}`;
+      players[id] = player(id, { position: phase2Positions[index], overall: 80, pool: 'blue' });
+      return id;
+    });
+    const candidateId = `phase2_candidate_${phase1BlueCount}_${priorPhase2Count}`;
+    players[candidateId] = player(candidateId, {
+      position: phase2Positions[priorPhase2Count], overall: 80, pool: 'blue',
+    });
+    seasons.s1.playerDraftPicks = seedForP1Turn(players, [...phase1Ids, ...priorPhase2Ids]);
+    const { AdminActions } = makeSandbox(seasons, players);
+    return AdminActions.makeDraftPick('s1', candidateId);
+  }
 
-test('6. A 6th total Blue (3rd of phase 2) is rejected', () => {
-  const { seasons, players } = freshSeasonFixture();
-  ['b0', 'b1', 'b2'].forEach((id, i) => { players[id] = player(id, { position: ['PG', 'SG', 'SF'][i], overall: 85, pool: 'blue' }); });
-  players.g0 = player('g0', { position: 'PF', overall: 80, pool: 'green' });
-  players.g1 = player('g1', { position: 'C', overall: 80, pool: 'green' });
-  players.b3 = player('b3', { position: 'PG', overall: 85, pool: 'blue' });
-  players.b4 = player('b4', { position: 'SG', overall: 85, pool: 'blue' });
-  players.b5 = player('b5', { position: 'SF', overall: 85, pool: 'blue' });
-  // p1's first 7 own picks: 3 Blue + 2 Green (phase 1) + 2 more Blue (phase 2, at its cap).
-  seasons.s1.playerDraftPicks = seedForP1Turn(players, ['b0', 'b1', 'b2', 'g0', 'g1', 'b3', 'b4']);
-  const { AdminActions } = makeSandbox(seasons, players);
-  assert.throws(
-    () => AdminActions.makeDraftPick('s1', 'b5'), // p1's 8th own pick — 3rd phase-2 Blue attempt
-    /already has 2 additional Blue players in picks 6-10/
-  );
-});
+  for (let priorPhase2Count = 0; priorPhase2Count < expectedAllowance; priorPhase2Count++) {
+    assert.strictEqual(attemptPhase2Pick(priorPhase2Count).participantId, 'p1');
+  }
+  if (expectedAllowance < 5) {
+    assert.throws(
+      () => attemptPhase2Pick(expectedAllowance),
+      /used their Phase 2 Blue allowance/
+    );
+  }
+}
+
+test('4. Zero Phase 1 Blue picks allow up to 5 in Phase 2', () => assertPhase2BlueAllowance(0, 5));
+test('5. One Phase 1 Blue pick allows up to 4 in Phase 2', () => assertPhase2BlueAllowance(1, 4));
+test('6. Two Phase 1 Blue picks allow up to 3 in Phase 2', () => assertPhase2BlueAllowance(2, 3));
+test('7. Three Phase 1 Blue picks allow up to 2 in Phase 2', () => assertPhase2BlueAllowance(3, 2));
 
 test('7. Exactly 5 total Blue is accepted', () => {
   const { seasons, players } = freshSeasonFixture();
@@ -260,7 +263,8 @@ test('Old Rule D constants and executable logic are gone from the source', () =>
   assert(!/const TENTH_PICK_BLUE_FEE/.test(src), 'the TENTH_PICK_BLUE_FEE constant must be fully removed');
   assert(!/tenthPickBlueFeeCharged = true/.test(src), 'the old fee-charging code path must be gone');
   assert(/MAX_BLUE_DRAFT_PHASE1\s*=\s*3/.test(src), 'expected the new phase-1 Blue cap constant');
-  assert(/MAX_BLUE_DRAFT_PHASE2_ADDITIONAL\s*=\s*2/.test(src), 'expected the new phase-2 additional-Blue cap constant');
+  assert(/MAX_BLUE_DRAFT_TOTAL\s*=\s*5/.test(src), 'expected the combined Blue cap constant');
+  assert(!/MAX_BLUE_DRAFT_PHASE2_ADDITIONAL/.test(src), 'the old fixed Phase 2 cap must be removed');
 });
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -378,42 +382,45 @@ function classificationFixture() {
   return { seasons, players };
 }
 
-test('26/30. Originally RED player remains RED when swapped back into the pool, and the pool exposes it', () => {
+test('26/30. A swapped-out RED draft pick stays reserved but keeps its RED classification history', () => {
   const { seasons, players } = classificationFixture();
   const { AdminActions, LeagueData } = makeSandbox(seasons, players);
   AdminActions.commitSwap('s1', { participantId: 'p1', outgoingPlayerId: 'lebron', incomingPlayerId: 'redPoolGuy' });
   const pool = LeagueData.getSwapEligibleReplacements('s1', '');
-  const lebronInPool = pool.find((p) => p.id === 'lebron');
-  assert(lebronInPool, 'LeBron should now be in the available pool');
-  assert.strictEqual(lebronInPool.classification, 'RED', 'LeBron must remain RED in the pool, not revert to unclassified/Green');
+  assert(!pool.some((p) => p.id === 'lebron'), 'draft-history players remain reserved from the replacement pool');
+  assert.equal(LeagueData.getSeason('s1').playerDraftPicks.find((pick) => pick.playerId === 'lebron').pick, 1,
+    'the original first-pick record remains the source of RED history after a swap');
 });
 
-test('27. Originally YELLOW player remains YELLOW when swapped back into the pool', () => {
+test('27. A swapped-out YELLOW draft pick stays reserved but keeps its YELLOW classification history', () => {
   const { seasons, players } = classificationFixture();
   const { AdminActions, LeagueData } = makeSandbox(seasons, players);
   AdminActions.commitSwap('s1', { participantId: 'p1', outgoingPlayerId: 'yellowGuy', incomingPlayerId: 'yellowPoolGuy' });
   const pool = LeagueData.getSwapEligibleReplacements('s1', '');
-  const found = pool.find((p) => p.id === 'yellowGuy');
-  assert(found, 'yellowGuy should now be in the available pool');
-  assert.strictEqual(found.classification, 'YELLOW');
+  assert(!pool.some((p) => p.id === 'yellowGuy'), 'draft-history players remain reserved from the replacement pool');
+  const season = LeagueData.getSeason('s1');
+  const originalYellowPick = season.playerDraftPicks.find((pick) => pick.playerId === 'yellowGuy');
+  assert.equal(originalYellowPick.participantId, 'p1');
+  assert.equal(season.playerDraftPicks.filter((pick) => pick.participantId === 'p1').findIndex((pick) => pick.playerId === 'yellowGuy') + 1, 3,
+    'the original third own-pick record remains the source of YELLOW history after a swap');
 });
 
-test('28. RED can only swap with RED — an unclassified replacement for a RED player is rejected', () => {
+test('28. A RED player may swap with an unclassified replacement under the unrestricted-swap rule', () => {
   const { seasons, players } = classificationFixture();
-  const { AdminActions } = makeSandbox(seasons, players);
-  assert.throws(
-    () => AdminActions.commitSwap('s1', { participantId: 'p1', outgoingPlayerId: 'lebron', incomingPlayerId: 'greenPoolGuy' }),
-    /is RED — only another RED player may replace them/
-  );
+  const { AdminActions, LeagueData } = makeSandbox(seasons, players);
+  const result = AdminActions.commitSwap('s1', {
+    participantId: 'p1', outgoingPlayerId: 'lebron', incomingPlayerId: 'greenPoolGuy',
+  });
+  assert(result, 'classification mismatch does not block a swap');
 });
 
-test('29. YELLOW can only swap with YELLOW — a RED-pool replacement for a YELLOW player is rejected', () => {
+test('29. A YELLOW player may swap with a RED replacement under the unrestricted-swap rule', () => {
   const { seasons, players } = classificationFixture();
   const { AdminActions } = makeSandbox(seasons, players);
-  assert.throws(
-    () => AdminActions.commitSwap('s1', { participantId: 'p1', outgoingPlayerId: 'yellowGuy', incomingPlayerId: 'redPoolGuy' }),
-    /is YELLOW — only another YELLOW player may replace them/
-  );
+  const result = AdminActions.commitSwap('s1', {
+    participantId: 'p1', outgoingPlayerId: 'yellowGuy', incomingPlayerId: 'redPoolGuy',
+  });
+  assert(result, 'RED/YELLOW mismatch does not block a swap');
 });
 
 test('An unclassified (6th+ pick) player carries no RED/YELLOW restriction', () => {
@@ -428,17 +435,16 @@ test('31. classificationSourcePlayerId chaining still exists; baseClassification
   assert(/baseClassification/.test(src), 'the new baseClassification field must exist');
 });
 
-test('32. Joker/PINK classification does not destroy the underlying RED/YELLOW classification needed by swap rules', () => {
+test('32. Joker/PINK keeps its base classification while the unrestricted-swap rule permits a mismatch', () => {
   const { seasons, players } = classificationFixture();
   seasons.s1.currentRosters.p1[0].isJoker = true; // LeBron (RED) is currently p1's Joker -> displays PINK
   seasons.s1.currentRosters.p1[0].jokerPosition = 'SF';
-  const { AdminActions } = makeSandbox(seasons, players);
-  assert.throws(
-    () => AdminActions.commitSwap('s1', { participantId: 'p1', outgoingPlayerId: 'lebron', incomingPlayerId: 'greenPoolGuy' }),
-    /is RED — only another RED player may replace them/
-  );
-  const r = AdminActions.commitSwap('s1', { participantId: 'p1', outgoingPlayerId: 'lebron', incomingPlayerId: 'redPoolGuy' });
-  assert(r);
+  const { AdminActions, LeagueData } = makeSandbox(seasons, players);
+  assert.strictEqual(LeagueData.getCurrentRoster('s1', 'p1').find((entry) => entry.playerId === 'lebron').classification, 'PINK');
+  const result = AdminActions.commitSwap('s1', {
+    participantId: 'p1', outgoingPlayerId: 'lebron', incomingPlayerId: 'greenPoolGuy',
+  });
+  assert(result, 'classification mismatch remains permitted for a Joker-marked outgoing player');
 });
 
 // ═══════════════════════════════════════════════════════════════════════

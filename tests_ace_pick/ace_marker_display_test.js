@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
 const assert = require('node:assert/strict');
 
 const root = path.join(__dirname, '..');
@@ -36,13 +37,10 @@ function makeSandbox() {
   const snapshot = { exists: true, data: () => structuredClone(docData), metadata: { hasPendingWrites: false } };
   const sandbox = {
     console,
-    window: { USE_SUPABASE_SYNC: false },
-    firebase: { firestore: () => ({
-      collection: () => ({ doc: () => ({ onSnapshot: callback => { callback(snapshot); return () => {}; }, set: () => Promise.resolve() }) }),
-      enablePersistence: () => Promise.resolve(),
-    }) },
   };
   vm.createContext(sandbox);
+  sandbox.SupabaseSync = createSupabaseSyncFixture();
+  sandbox.SupabaseSync.setCache(snapshot.data());
   for (const file of [
     'js/data.js', 'js/shared-utils.js', 'js/admin/draft.js', 'js/admin/roster.js',
     'js/views/roster.js', 'js/views/draft.js',
@@ -50,13 +48,13 @@ function makeSandbox() {
   vm.runInContext(`
     this.LeagueData = LeagueData;
     this.AdminActions = AdminActions;
-    this.FirebaseSync = FirebaseSync;
+    this.SupabaseSync = SupabaseSync;
     this.AdminDraftView = AdminDraftView;
     this.AdminRosterView = AdminRosterView;
     this.PublicRosterView = PublicRosterView;
     this.PublicDraftView = PublicDraftView;
   `, sandbox);
-  sandbox.FirebaseSync.init();
+  sandbox.SupabaseSync.init();
   return sandbox;
 }
 

@@ -2,8 +2,9 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
 
-const dataJsPath = path.join(__dirname, '..', 'nbadraftpick-main', 'js', 'data.js');
+const dataJsPath = path.join(__dirname, '..', '', 'js', 'data.js');
 const src = fs.readFileSync(dataJsPath, 'utf8');
 
 function makeSandbox() {
@@ -17,17 +18,18 @@ function makeSandbox() {
     showToast: () => {},
   };
   vm.createContext(sandbox);
+  sandbox.SupabaseSync = createSupabaseSyncFixture();
   vm.runInContext(src, sandbox, { filename: 'data.js' });
   vm.runInContext(
     'this.LeagueData = LeagueData; this.AdminActions = AdminActions; ' +
-    'this.FirebaseSync = FirebaseSync; this.getDefaultData = getDefaultData;',
+    'this.SupabaseSync = SupabaseSync; this.getDefaultData = getDefaultData;',
     sandbox,
     { filename: 'export.js' }
   );
 
   let cache = sandbox.getDefaultData();
-  sandbox.FirebaseSync.getCache = () => cache;
-  sandbox.FirebaseSync.save = (data) => { cache = data; };
+  sandbox.SupabaseSync.getCache = () => cache;
+  sandbox.SupabaseSync.save = (data) => { cache = data; };
   return sandbox;
 }
 
@@ -47,14 +49,14 @@ function assertEqual(actual, expected, msg) {
 // fields have no guaranteed key order). If getRosterSummary still reads
 // object order anywhere, this would expose it.
 function scrambleParticipantKeyOrder(sandbox, seasonId) {
-  const cache = sandbox.FirebaseSync.getCache();
+  const cache = sandbox.SupabaseSync.getCache();
   const data = JSON.parse(JSON.stringify(cache));
   const season = data.seasons[seasonId];
   const entries = Object.entries(season.participants).sort((a, b) => (a[0] < b[0] ? 1 : -1)); // reverse-ish scramble
   const scrambled = {};
   entries.forEach(([k, v]) => { scrambled[k] = v; });
   season.participants = scrambled;
-  sandbox.FirebaseSync.save(data);
+  sandbox.SupabaseSync.save(data);
 }
 
 console.log('Roster order + NBA team badge tests');
@@ -80,12 +82,12 @@ console.log('Roster order + NBA team badge tests');
     // Simulate what a trade does to rosters — mutate currentRosters directly,
     // without touching participants/playerDraftOrder (the real commitTrade()
     // never touches those either).
-    const cache = sandbox.FirebaseSync.getCache();
+    const cache = sandbox.SupabaseSync.getCache();
     const data = JSON.parse(JSON.stringify(cache));
     const s = data.seasons[season.id];
     s.currentRosters[gigs.id] = [{ playerId: 'fake_player_1', source: 'trade' }];
     s.currentRosters[maka.id] = [{ playerId: 'fake_player_2', source: 'trade' }];
-    sandbox.FirebaseSync.save(data);
+    sandbox.SupabaseSync.save(data);
 
     const summary = LeagueData.getRosterSummary(season.id);
     assertEqual(summary.map((s2) => s2.participant.name), ['Gigs', 'Jordan', 'Maka']);

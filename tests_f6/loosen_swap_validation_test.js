@@ -13,6 +13,7 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
 
 const dataJsPath = path.join(__dirname, '..', 'js', 'data.js');
 const dataSrc = fs.readFileSync(dataJsPath, 'utf8');
@@ -29,15 +30,16 @@ function makeSandbox() {
     showToast: () => {},
   };
   vm.createContext(sandbox);
+  sandbox.SupabaseSync = createSupabaseSyncFixture();
   vm.runInContext(dataSrc, sandbox, { filename: 'data.js' });
   vm.runInContext(
     'this.LeagueData = LeagueData; this.AdminActions = AdminActions; ' +
-    'this.FirebaseSync = FirebaseSync; this.getDefaultData = getDefaultData;',
+    'this.SupabaseSync = SupabaseSync; this.getDefaultData = getDefaultData;',
     sandbox, { filename: 'export.js' }
   );
   let cache = sandbox.getDefaultData();
-  sandbox.FirebaseSync.getCache = () => cache;
-  sandbox.FirebaseSync.save = (data) => { cache = data; };
+  sandbox.SupabaseSync.getCache = () => cache;
+  sandbox.SupabaseSync.save = (data) => { cache = data; };
   return sandbox;
 }
 
@@ -96,7 +98,7 @@ function buildScenario(sandbox) {
   const belowMinRating = AdminActions.addPlayer({ name: 'Too Low', position: 'SG', overall: 50, pool: 'green' });
   const overCapPlayer = AdminActions.addPlayer({ name: 'Way Too Good', position: 'SG', overall: 999, pool: 'green' });
 
-  const cache = sandbox.FirebaseSync.getCache();
+  const cache = sandbox.SupabaseSync.getCache();
   const s = cache.seasons[seasonId];
   s.currentRosters = {
     [pA.id]: [
@@ -112,7 +114,7 @@ function buildScenario(sandbox) {
   };
   s.rostersInitialized = true;
   s.draftComplete = true;
-  sandbox.FirebaseSync.save(cache);
+  sandbox.SupabaseSync.save(cache);
 
   return {
     seasonId, pA, jokerCard, naturalPG, unrelatedSG, incomingPG,
@@ -259,7 +261,7 @@ check('Test 7b: a Joker Swap remains valid when it exceeds Position limit', () =
   const pg2 = AdminActions.addPlayer({ name: 'PG Two', position: 'PG', overall: 78, pool: 'green' });
   const newJokerCandidate = AdminActions.addPlayer({ name: 'New Joker Candidate', position: 'C', overall: 80, pool: 'green' });
 
-  const cache = sandbox.FirebaseSync.getCache();
+  const cache = sandbox.SupabaseSync.getCache();
   const s2 = cache.seasons[seasonId2];
   s2.currentRosters = {
     [pC.id]: [
@@ -270,7 +272,7 @@ check('Test 7b: a Joker Swap remains valid when it exceeds Position limit', () =
   };
   s2.rostersInitialized = true;
   s2.draftComplete = true;
-  sandbox.FirebaseSync.save(cache);
+  sandbox.SupabaseSync.save(cache);
 
   const result = AdminActions.evaluateSwap(seasonId2, {
     participantId: pC.id,

@@ -2,8 +2,8 @@
 /**
  * Phase 14 test — proves the NBA 2K player JSON importer
  * (js/admin/nba2k-import.js, `Nba2kImport`) cannot disturb any 2K27
- * curation, by actually running its real `_runImport()` against a fake
- * Firestore pre-seeded with realistic `nba2k27_pool` data (positions,
+ * curation, by actually running its real `_runImport()` against a shared
+ * Supabase RPC fixture pre-seeded with realistic `nba2k27_pool` data (positions,
  * pool, variants, Manual Edit overrides) and asserting that collection
  * comes out 100% byte-for-byte identical afterward — not reasoned
  * about, empirically run.
@@ -15,6 +15,8 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
+const { createSupabaseDatabaseFixture } = require('../tests/helpers/supabase-database-fixture');
 
 const src = fs.readFileSync(path.join(__dirname, '..', 'js', 'admin', 'nba2k-import.js'), 'utf8');
 
@@ -39,6 +41,7 @@ function makeSandbox() {
   const leagueMainWrites = [];
   const nba2k27PoolReads = [];
   const nba2k27PoolWrites = [];
+  const dbFixture = createSupabaseDatabaseFixture({ players: nba2kPlayersDocs, pool: nba2k27Docs });
 
   const sandbox = {
     console,
@@ -46,52 +49,19 @@ function makeSandbox() {
     escapeHtml: (s) => String(s),
     showToast: () => {},
     AuthBoundary: { requireAuth: () => {} },
-    firebase: {
-      firestore: () => ({
-        collection: (name) => {
-          if (name === 'nba2k27_pool') {
-            nba2k27PoolReads.push(Date.now());
-            return {
-              get: () => Promise.resolve({ docs: Object.keys(nba2k27Docs).map(id => ({ id, data: () => nba2k27Docs[id] })) }),
-              doc: (id) => ({
-                set: (d) => { nba2k27PoolWrites.push({ id, d }); return Promise.resolve(); },
-                update: (d) => { nba2k27PoolWrites.push({ id, d }); return Promise.resolve(); },
-              }),
-            };
-          }
-          if (name === 'league') {
-            return { doc: () => ({ set: (d) => { leagueMainWrites.push(d); return Promise.resolve(); } }) };
-          }
-          // nba2k_players — the only collection the importer should ever write to.
-          return {
-            where: (fp, op, values) => ({
-              get: () => Promise.resolve({ docs: values.filter(id => nba2kPlayersDocs[id]).map(id => ({ id })) }),
-            }),
-            doc: (id) => ({
-              set: (data, options) => {
-                const merge = !!(options && options.merge);
-                nba2kPlayersDocs[id] = merge ? Object.assign({}, nba2kPlayersDocs[id] || {}, data) : data;
-                return Promise.resolve();
-              },
-            }),
-          };
-        },
-        batch: () => {
-          const ops = [];
-          return {
-            set: (ref, data, options) => ops.push({ ref, data, options }),
-            commit: () => { ops.forEach(op => op.ref.set(op.data, op.options)); return Promise.resolve(); },
-          };
-        },
-        FieldPath: { documentId: () => '__ID__' },
-        FieldValue: { serverTimestamp: () => 'SERVER_TS' },
-      }),
-    },
   };
   vm.createContext(sandbox);
+  sandbox.SupabaseSync = createSupabaseSyncFixture();
+  sandbox.SupabaseQuery = {
+    select: (table, build) => {
+      if (table === 'nba2k27_pool') nba2k27PoolReads.push(table);
+      return dbFixture.select(table, build);
+    },
+    callWriteRpc: (name, args) => dbFixture.callWriteRpc(name, args),
+  };
   vm.runInContext(src, sandbox, { filename: 'nba2k-import.js' });
   vm.runInContext('this.Nba2kImport = Nba2kImport;', sandbox, { filename: 'export.js' });
-  return { sandbox, nba2kPlayersDocs, nba2k27Docs, leagueMainWrites, nba2k27PoolReads, nba2k27PoolWrites };
+  return { sandbox, nba2kPlayersDocs, nba2k27Docs, leagueMainWrites, nba2k27PoolReads, nba2k27PoolWrites, dbFixture };
 }
 
 let pass = 0, fail = 0;
@@ -107,7 +77,7 @@ function assertEqual(actual, expected, msg) {
 console.log('Phase 14 test — JSON importer never disturbs nba2k27_pool curation');
 
 (async () => {
-  const { sandbox, nba2kPlayersDocs, nba2k27Docs, leagueMainWrites, nba2k27PoolReads, nba2k27PoolWrites } = makeSandbox();
+  const { sandbox, nba2kPlayersDocs, nba2k27Docs, leagueMainWrites, nba2k27PoolReads, nba2k27PoolWrites, dbFixture } = makeSandbox();
 
   // Seed nba2k_players with an EXISTING (pre-reimport) source record.
   nba2kPlayersDocs['sga'] = { name: 'Shai Gilgeous-Alexander', team: 'OKC', teamType: 'curr', overall: 96, positions: ['PG'] };
@@ -149,15 +119,21 @@ console.log('Phase 14 test — JSON importer never disturbs nba2k27_pool curatio
   await check('1. importer DOES update existing nba2k_players records', () => {
     assertEqual(nba2kPlayersDocs['sga'].overall, 98, 'the new rating was written');
   });
-  await check('2. write is a full REPLACEMENT ({merge:false}) — confirmed by only import-schema fields surviving', () => {
-    assertEqual(Object.keys(nba2kPlayersDocs['sga']).sort().join(','),
-      'attributes,badges,build,height,importedAt,lastUpdated,name,overall,playerImage,playerUrl,positions,team,teamImg,teamType,weight,wingspan');
+  await check('2. import calls bulk upsert with the current snake_case relational player shape', () => {
+    const calls = dbFixture.rpcCalls.filter(call => call.name === 'bulk_upsert_nba2k_players');
+    assertEqual(calls.length, 1);
+    const payload = calls[0].args.p_players[0];
+    assertEqual(payload.slug, 'sga');
+    assertEqual(payload.overall, 98);
+    assertEqual(payload.team_type, 'curr');
+    assertEqual(Object.keys(payload).sort().join(','), 'attributes,badges,build,height,last_updated,name,overall,player_image,player_url,positions,slug,team,team_img,team_type,weight,wingspan');
   });
   await check('4. importer performs ZERO reads of nba2k27_pool', () => {
     assertEqual(nba2k27PoolReads.length, 0);
   });
   await check('4/5. importer performs ZERO writes of any kind to nba2k27_pool', () => {
     assertEqual(nba2k27PoolWrites.length, 0);
+    assertEqual(dbFixture.rpcCalls.some(call => call.name === 'sync_nba2k27_green_positions'), false);
   });
   await check('6. sga\'s curated position is untouched by the re-import', () => {
     assertEqual(nba2k27Docs['sga'].position, 'PG');

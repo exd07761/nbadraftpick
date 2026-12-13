@@ -1323,6 +1323,15 @@ a:hover { color: var(--accent-hover); }
 .section-header-row .section-title { margin-bottom: 0; padding-bottom: 0; border-bottom: none; }
 .section-link { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; }
 
+/* Group Stage standings (Phase 8 revision): two group tables per row on
+   desktop. Keep the base rule before responsive overrides so the mobile
+   breakpoint can collapse it to one column. */
+.group-stage-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
 /* ─── Responsive ──────────────────────────────────────────────────────────────── */
 @media (max-width: 700px) {
   .teams-layout { grid-template-columns: 1fr; }
@@ -1345,7 +1354,6 @@ a:hover { color: var(--accent-hover); }
   .standings-table-wrap { display: none; }
   .standings-cards { display: flex; }
   .group-stage-grid { grid-template-columns: 1fr; }
-
   /* Group Stage cards: tighten table padding/font and stack the team
      cell (logo+abbr above, name below) so # / Team / W / L / +/- all
      fit at once without a horizontal scroll cutting off W, L, or +/-.
@@ -1541,16 +1549,6 @@ a:hover { color: var(--accent-hover); }
 .pd-pos { color: var(--green); }
 .pd-neg { color: var(--red); }
 
-/* Group Stage standings (Phase 8 revision): two group tables per row on
-   desktop, following the spreadsheet layout — falls back to one column
-   on narrow screens via the existing 700px breakpoint below. Additive
-   only; nothing above this is renamed or restyled. */
-.group-stage-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.75rem;
-}
-
 /* Group Stage mobile revision: each group becomes a collapsible
    full-width card at ≤700px.
    NOTE: an earlier version of this used native <details>/<summary> and
@@ -1659,8 +1657,8 @@ a:hover { color: var(--accent-hover); }
 
 .selection-choices { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.5rem; }
 
-/* Boot loading — shown while Firestore's first snapshot (and, on the
-   admin page, Firebase Auth's initial session check) is in flight. */
+/* Boot loading — shown while Supabase state (and, on the admin page,
+   Firebase Auth's initial session check) is in flight. */
 .boot-loading {
   position: fixed;
   inset: 0;

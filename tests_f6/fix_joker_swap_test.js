@@ -18,6 +18,7 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
 
 const dataJsPath = path.join(__dirname, '..', 'js', 'data.js');
 const dataSrc = fs.readFileSync(dataJsPath, 'utf8');
@@ -34,15 +35,16 @@ function makeSandbox() {
     showToast: () => {},
   };
   vm.createContext(sandbox);
+  sandbox.SupabaseSync = createSupabaseSyncFixture();
   vm.runInContext(dataSrc, sandbox, { filename: 'data.js' });
   vm.runInContext(
     'this.LeagueData = LeagueData; this.AdminActions = AdminActions; ' +
-    'this.FirebaseSync = FirebaseSync; this.getDefaultData = getDefaultData;',
+    'this.SupabaseSync = SupabaseSync; this.getDefaultData = getDefaultData;',
     sandbox, { filename: 'export.js' }
   );
   let cache = sandbox.getDefaultData();
-  sandbox.FirebaseSync.getCache = () => cache;
-  sandbox.FirebaseSync.save = (data) => { cache = data; };
+  sandbox.SupabaseSync.getCache = () => cache;
+  sandbox.SupabaseSync.save = (data) => { cache = data; };
   return sandbox;
 }
 
@@ -87,7 +89,7 @@ function buildScenario() {
   const otherPlayer = AdminActions.addPlayer({ name: 'Filler Player', position: 'C', overall: 80, pool: 'green' });
   const gasol = AdminActions.addPlayer({ name: 'M. Gasol', position: 'C', overall: 87, pool: 'green' });
 
-  const cache = sandbox.FirebaseSync.getCache();
+  const cache = sandbox.SupabaseSync.getCache();
   const s = cache.seasons[seasonId];
   s.currentRosters = {
     [team.id]: [
@@ -98,7 +100,7 @@ function buildScenario() {
   };
   s.rostersInitialized = true;
   s.draftComplete = true;
-  sandbox.FirebaseSync.save(cache);
+  sandbox.SupabaseSync.save(cache);
 
   return { seasonId, team, currentJoker, elvinHayes, otherPlayer, gasol };
 }
@@ -128,7 +130,7 @@ check('Test 2: committing makes M. Gasol the new Joker at the assigned position'
     isJokerSwap: true,
     jokerPosition: 'PF',
   });
-  const roster = sandbox.FirebaseSync.getCache().seasons[scenario.seasonId].currentRosters[scenario.team.id];
+  const roster = sandbox.SupabaseSync.getCache().seasons[scenario.seasonId].currentRosters[scenario.team.id];
   const gasolEntry = roster.find((e) => e.playerId === scenario.gasol.id);
   assertTrue(gasolEntry && gasolEntry.isJoker === true, 'Gasol should be the new Joker');
   assertEqual(gasolEntry.jokerPosition, 'PF', 'Gasol should be assigned PF');
@@ -137,7 +139,7 @@ check('Test 2: committing makes M. Gasol the new Joker at the assigned position'
 // ── Test 3 — Elvin Hayes actually left the roster ───────────────────────────
 
 check('Test 3: Elvin Hayes (the outgoing player) left the roster', () => {
-  const roster = sandbox.FirebaseSync.getCache().seasons[scenario.seasonId].currentRosters[scenario.team.id];
+  const roster = sandbox.SupabaseSync.getCache().seasons[scenario.seasonId].currentRosters[scenario.team.id];
   assertTrue(!roster.some((e) => e.playerId === scenario.elvinHayes.id), 'Elvin Hayes should no longer be on the roster');
 });
 
@@ -145,14 +147,14 @@ check('Test 3: Elvin Hayes (the outgoing player) left the roster', () => {
 //    time — this is the data-integrity guarantee the fix has to preserve).
 
 check('Test 4: the previous Joker (who was not involved in this swap) is no longer flagged as Joker', () => {
-  const roster = sandbox.FirebaseSync.getCache().seasons[scenario.seasonId].currentRosters[scenario.team.id];
+  const roster = sandbox.SupabaseSync.getCache().seasons[scenario.seasonId].currentRosters[scenario.team.id];
   const oldJokerEntry = roster.find((e) => e.playerId === scenario.currentJoker.id);
   assertTrue(oldJokerEntry, 'the old Joker player should still be on the roster (never touched by this swap)');
   assertTrue(!oldJokerEntry.isJoker, 'the old Joker flag should have been cleared');
 });
 
 check('Test 5: exactly one Joker exists on the roster after the swap', () => {
-  const roster = sandbox.FirebaseSync.getCache().seasons[scenario.seasonId].currentRosters[scenario.team.id];
+  const roster = sandbox.SupabaseSync.getCache().seasons[scenario.seasonId].currentRosters[scenario.team.id];
   const jokerCount = roster.filter((e) => e.isJoker).length;
   assertEqual(jokerCount, 1, 'expected exactly one Joker-flagged entry');
 });
@@ -167,13 +169,13 @@ check('Test 6: a Joker Swap where the outgoing player already IS the current Jok
   const joker2 = AdminActions.addPlayer({ name: 'Joker Two', position: 'SF', overall: 84, pool: 'green' });
   const incoming2 = AdminActions.addPlayer({ name: 'Incoming Two', position: 'SF', overall: 86, pool: 'green' });
 
-  const cache = sandbox.FirebaseSync.getCache();
+  const cache = sandbox.SupabaseSync.getCache();
   cache.seasons[seasonId2].currentRosters = {
     [team2.id]: [{ playerId: joker2.id, source: 'draft', draftSlot: 1, isJoker: true, jokerPosition: 'SF' }],
   };
   cache.seasons[seasonId2].rostersInitialized = true;
   cache.seasons[seasonId2].draftComplete = true;
-  sandbox.FirebaseSync.save(cache);
+  sandbox.SupabaseSync.save(cache);
 
   const result = AdminActions.commitSwap(seasonId2, {
     participantId: team2.id,
@@ -183,7 +185,7 @@ check('Test 6: a Joker Swap where the outgoing player already IS the current Jok
     jokerPosition: 'SF',
   });
   assertTrue(result.valid, 'expected valid commit');
-  const roster2 = sandbox.FirebaseSync.getCache().seasons[seasonId2].currentRosters[team2.id];
+  const roster2 = sandbox.SupabaseSync.getCache().seasons[seasonId2].currentRosters[team2.id];
   assertEqual(roster2.length, 1, 'expected exactly one roster entry');
   assertTrue(roster2[0].playerId === incoming2.id && roster2[0].isJoker, 'incoming player should be the sole, new Joker');
 });
@@ -193,7 +195,7 @@ check('Test 6: a Joker Swap where the outgoing player already IS the current Jok
 //    always true for a Joker Swap).
 
 check('Test 7: transaction log records outgoing isJoker accurately (false here) and incoming isJoker true', () => {
-  const txns = sandbox.FirebaseSync.getCache().seasons[scenario.seasonId].transactions;
+  const txns = sandbox.SupabaseSync.getCache().seasons[scenario.seasonId].transactions;
   const jokerTxn = txns.find((t) => t.type === 'jokerSwap');
   assertTrue(jokerTxn, 'expected a jokerSwap transaction to be recorded');
   assertEqual(jokerTxn.playersOut[0].isJoker, false, 'Elvin Hayes was not actually the Joker when he left');

@@ -36,6 +36,7 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
 const assert = require('assert');
 const { JSDOM } = require('jsdom');
 
@@ -64,6 +65,17 @@ function makeDataSandbox(opts = {}) {
 
   const sandbox = {
     console,
+    SupabaseQuery: {
+      select(table, build) {
+        const rows = table === 'nba2k27_pool'
+          ? Object.entries(nba2k27PoolDocs).map(([nba2k_ref, row]) => ({ nba2k_ref, ...row }))
+          : table === 'nba2k_players'
+            ? Object.entries(nba2kPlayersDocs).map(([slug, row]) => ({ slug, ...row }))
+            : [];
+        const query = { order() { return query; }, range(from, to) { return Promise.resolve(rows.slice(from, to + 1)); } };
+        return build(query);
+      },
+    },
     escapeHtml: (s) => String(s),
     showToast: () => {},
     normalizePlayerName: (n) => String(n).trim().toLowerCase(),
@@ -99,16 +111,18 @@ function makeDataSandbox(opts = {}) {
     },
   };
   vm.createContext(sandbox);
+  sandbox.SupabaseSync = createSupabaseSyncFixture();
+  sandbox.SupabaseSync.setCache({ seasons: leagueSeasons, players: leaguePlayers, settings: {} });
   vm.runInContext(dataSrc, sandbox, { filename: 'data.js' });
   vm.runInContext(sharedUtilsSrc, sandbox, { filename: 'shared-utils.js' });
   vm.runInContext(dbSrc, sandbox, { filename: 'nba2k-database.js' });
   vm.runInContext(
-    'this.FirebaseSync = FirebaseSync; this.LeagueData = LeagueData; ' +
+    'this.SupabaseSync = SupabaseSync; this.LeagueData = LeagueData; ' +
     'this.AdminActions = AdminActions; this.isLegacyEditionPlayer = isLegacyEditionPlayer;',
     sandbox,
     { filename: 'export.js' }
   );
-  sandbox.FirebaseSync.init();
+  sandbox.SupabaseSync.init();
   return { LeagueData: sandbox.LeagueData, AdminActions: sandbox.AdminActions, isLegacyEditionPlayer: sandbox.isLegacyEditionPlayer };
 }
 
@@ -134,6 +148,7 @@ function sourcePlayer(overrides = {}) {
 
 function makeAdminUiEnv(opts = {}) {
   const { leaguePlayers = {} } = opts;
+  const currentSeasonId = opts.currentSeasonId || null;
   const dom = new JSDOM(
     '<!doctype html><html><body><div id="adminViewContainer"></div></body></html>',
     { url: 'https://example.test/' }
@@ -163,30 +178,34 @@ function makeAdminUiEnv(opts = {}) {
     }),
   };
   window.AuthBoundary = { requireAuth: () => {} };
+  const poolMounts = [];
+  window.Nba2k27PoolView = { render: (mount) => { poolMounts.push(mount); mount.innerHTML = '<div class="nba2k27-pool-view"></div>'; } };
   window.confirm = () => true;
   window.normalizePlayerName = (n) => String(n || '').trim().toLowerCase();
 
   vm.createContext(window);
+  window.SupabaseSync = createSupabaseSyncFixture();
+  window.SupabaseSync.setCache({ seasons: {}, players: leaguePlayers, settings: { currentSeasonId } });
   vm.runInContext(dataSrc, window, { filename: 'data.js' });
   vm.runInContext(sharedUtilsSrc, window, { filename: 'shared-utils.js' });
   window.toasts = [];
   window.showToast = (msg, type) => { window.toasts.push({ msg, type }); };
   vm.runInContext(playersViewSrc, window, { filename: 'players.js' });
   vm.runInContext(
-    'this.FirebaseSync = FirebaseSync; this.LeagueData = LeagueData; ' +
+    'this.SupabaseSync = SupabaseSync; this.LeagueData = LeagueData; ' +
     'this.AdminActions = AdminActions; this.AdminPlayersView = AdminPlayersView; ' +
     'this.isLegacyEditionPlayer = isLegacyEditionPlayer;',
     window,
     { filename: 'export.js' }
   );
-  window.FirebaseSync.init();
+  window.SupabaseSync.init();
 
   const container = document.getElementById('adminViewContainer');
   window.AdminApp = { renderView: (name) => { if (name === 'players') window.AdminPlayersView.render(container); } };
   window.AdminPlayersView._editionFilter = 'all'; // reset shared module state between tests
   window.AdminPlayersView.render(container);
 
-  return { window, document, container };
+  return { window, document, container, poolMounts };
 }
 
 console.log('NBA2K27 edition/archive audit — Phase 2 tests');
@@ -371,58 +390,40 @@ console.log('NBA2K27 edition/archive audit — Phase 2 tests');
     assert.strictEqual(b.status, 'variant-locked', 'the other variant-group member must still be locked out once one is drafted');
   });
 
-  // ── H. Admin Player Database can distinguish active 2K27 from archived 2K26 ─
-  await test('H1. edition-filter tab counts match isLegacyEditionPlayer classification exactly', () => {
+  // ── H. Product history f216230 retired the promotion form and 75f3fe0
+  // made Players a 2K27-only page. Verify the current delegation behavior.
+  await test('H1. Players page mounts the existing NBA 2K27 pool view', () => {
     const players = {
       legacy1: { id: 'legacy1', name: 'Legacy One', pool: 'green', position: 'PG', overall: 80 },
       legacy2: { id: 'legacy2', name: 'Legacy Two', pool: 'blue', position: 'SG', overall: 82 },
       modern1: { id: 'modern1', name: 'Modern One', pool: 'green', position: 'SF', overall: 90, edition: '2K27', seasonId: 's1', nba2kRef: 'x' },
     };
-    const { container, window } = makeAdminUiEnv({ leaguePlayers: players });
-    const editionTabs = container.querySelectorAll('#editionFilterTabs .pool-tab .pool-tab-count');
-    assert.strictEqual(editionTabs.length, 3, 'expected All/Active/Archived edition-filter tabs');
-    assert.strictEqual(editionTabs[0].textContent, '3', 'All must count every player');
-    assert.strictEqual(editionTabs[1].textContent, '1', 'Active must count only the 2K27-edition player');
-    assert.strictEqual(editionTabs[2].textContent, '2', 'Archived must count both legacy players');
-    void window;
+    const { container, poolMounts } = makeAdminUiEnv({ leaguePlayers: players });
+    assert.strictEqual(poolMounts.length, 1, 'existing pool view is rendered once');
+    assert.ok(container.querySelector('#playersNba2k27PoolMount'), 'NBA 2K27 pool mount is present');
+    assert.ok(container.querySelector('.nba2k27-pool-view'), 'pool view owns the mounted content');
   });
 
-  await test('H2. filtering to "Archived" hides the active 2K27 player from the visible grid, without deleting it from data.players', () => {
+  await test('H2. retired edition browser is absent and league records remain readable', () => {
     const players = {
       legacy1: { id: 'legacy1', name: 'Legacy One', pool: 'green', position: 'PG', overall: 80 },
       modern1: { id: 'modern1', name: 'Modern One', pool: 'green', position: 'SF', overall: 90, edition: '2K27', seasonId: 's1', nba2kRef: 'x' },
     };
     const { container, window } = makeAdminUiEnv({ leaguePlayers: players });
-    const archivedTab = Array.from(container.querySelectorAll('#editionFilterTabs .pool-tab')).find(b => b.dataset.edition === 'archived');
-    archivedTab.onclick();
-
-    // Green pool tab is active by default — "Modern One" is in Green pool
-    // and should now be hidden from the rendered grid...
-    const rows = Array.from(container.querySelectorAll('.pos-table-row[data-player-id]')).map(r => r.dataset.playerId);
-    assert.ok(rows.includes('legacy1'), 'the legacy player must still be shown when filtered to Archived');
-    assert.ok(!rows.includes('modern1'), 'the active 2K27 player must be hidden from the grid when filtered to Archived');
-
-    // ...but the underlying global player map must be completely untouched.
+    assert.strictEqual(container.querySelector('#editionFilterTabs'), null, 'retired edition controls are absent');
+    assert.strictEqual(container.querySelector('.pos-table-row[data-player-id]'), null, 'retired legacy grid is absent');
     assert.ok(window.LeagueData.getPlayer('modern1'), 'the archived-filter must never delete/move the underlying player record');
     assert.strictEqual(window.LeagueData.getAllPlayers().length, 2, 'no player was removed from data.players by filtering the UI');
   });
 
-  await test('H3. per-row badges mark each player ACTIVE (2K27) or ARCHIVED (2K26)', () => {
+  await test('H3. current Players page rendering leaves every league player unchanged', () => {
     const players = {
       legacy1: { id: 'legacy1', name: 'Legacy One', pool: 'green', position: 'PG', overall: 80 },
       modern1: { id: 'modern1', name: 'Modern One', pool: 'green', position: 'SF', overall: 90, edition: '2K27', seasonId: 's1', nba2kRef: 'x' },
     };
-    const { container } = makeAdminUiEnv({ leaguePlayers: players });
-    // Both players are in the Green pool tab (default _activePool), so
-    // both rows should be present with the "All" edition filter active.
-    const legacyRow = container.querySelector('.pos-table-row[data-player-id="legacy1"]');
-    const modernRow = container.querySelector('.pos-table-row[data-player-id="modern1"]');
-    assert.ok(legacyRow, 'legacy player row should be rendered under All filter');
-    assert.ok(modernRow, 'modern (2K27) player row should be rendered under All filter');
-    assert.ok(legacyRow.querySelector('.edition-badge-archived'), 'legacy player row must carry an archived badge');
-    assert.ok(!legacyRow.querySelector('.edition-badge-active'), 'legacy player row must NOT carry an active badge');
-    assert.ok(modernRow.querySelector('.edition-badge-active'), '2K27 player row must carry an active badge');
-    assert.ok(!modernRow.querySelector('.edition-badge-archived'), '2K27 player row must NOT carry an archived badge');
+    const before = JSON.stringify(players);
+    makeAdminUiEnv({ leaguePlayers: players });
+    assert.strictEqual(JSON.stringify(players), before, 'Players page delegation does not mutate league players');
   });
 
   // ── I. isLegacyEditionPlayer() compatibility fix — pre-Phase-2 promoted

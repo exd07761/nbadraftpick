@@ -16,12 +16,13 @@
  *      by the Swap Pool UI change.
  *
  * Same VM-sandbox convention as tests_f6/f6_test.js: load data.js in a
- * fresh Node vm context per test file, with FirebaseSync's cache swapped
+ * fresh Node vm context per test file, with SupabaseSync's cache swapped
  * for a plain in-memory object.
  */
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
 
 const dataJsPath = path.join(__dirname, '..', 'js', 'data.js');
 const tradesJsPath = path.join(__dirname, '..', 'js', 'admin', 'trades.js');
@@ -45,10 +46,11 @@ function makeSandbox() {
     showToast: () => {},
   };
   vm.createContext(sandbox);
+  sandbox.SupabaseSync = createSupabaseSyncFixture();
   vm.runInContext(dataSrc, sandbox, { filename: 'data.js' });
   vm.runInContext(
     'this.LeagueData = LeagueData; this.AdminActions = AdminActions; ' +
-    'this.FirebaseSync = FirebaseSync; this.getDefaultData = getDefaultData;',
+    'this.SupabaseSync = SupabaseSync; this.getDefaultData = getDefaultData;',
     sandbox,
     { filename: 'export.js' }
   );
@@ -62,8 +64,8 @@ function makeSandbox() {
   vm.runInContext('this.AdminTradesView = AdminTradesView;', sandbox, { filename: 'export2.js' });
 
   let cache = sandbox.getDefaultData();
-  sandbox.FirebaseSync.getCache = () => cache;
-  sandbox.FirebaseSync.save = (data) => { cache = data; };
+  sandbox.SupabaseSync.getCache = () => cache;
+  sandbox.SupabaseSync.save = (data) => { cache = data; };
 
   return sandbox;
 }
@@ -120,7 +122,7 @@ function buildScenario(sandbox) {
   const belowMinRating = AdminActions.addPlayer({ name: 'Too Low', position: 'SG', overall: 50, pool: 'green' });
   const overCapPlayer = AdminActions.addPlayer({ name: 'Way Too Good', position: 'SG', overall: 999, pool: 'green' });
 
-  const cache = sandbox.FirebaseSync.getCache();
+  const cache = sandbox.SupabaseSync.getCache();
   const s = cache.seasons[seasonId];
   s.currentRosters = {
     [pA.id]: [
@@ -134,7 +136,7 @@ function buildScenario(sandbox) {
   };
   s.rostersInitialized = true;
   s.draftComplete = true;
-  sandbox.FirebaseSync.save(cache);
+  sandbox.SupabaseSync.save(cache);
 
   return {
     seasonId, pA, pB,
@@ -243,7 +245,7 @@ check('Test 4/8: Season Day restriction still blocks a swap on a locked day', ()
 // ── Test 7 — normal swap execution still commits correctly ─────────────────
 
 check('Test 7: a normal cross-position swap still commits, updates rosters, and records history/fees', () => {
-  const before = sandbox.FirebaseSync.getCache().seasons[scenario.seasonId];
+  const before = sandbox.SupabaseSync.getCache().seasons[scenario.seasonId];
   const potBefore = before.pot || 0;
 
   AdminActions.commitSwap(scenario.seasonId, {
@@ -253,7 +255,7 @@ check('Test 7: a normal cross-position swap still commits, updates rosters, and 
     isJokerSwap: false,
   });
 
-  const after = sandbox.FirebaseSync.getCache().seasons[scenario.seasonId];
+  const after = sandbox.SupabaseSync.getCache().seasons[scenario.seasonId];
   const rosterA = after.currentRosters[scenario.pA.id];
   assertExcludes(rosterA.map((e) => ({ id: e.playerId })), scenario.outgoing.id, 'outgoing player removed from roster');
   assertTrue(rosterA.some((e) => e.playerId === scenario.otherPosReplacement.id), 'incoming player added to roster');

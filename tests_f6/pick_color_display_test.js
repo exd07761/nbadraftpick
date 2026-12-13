@@ -14,6 +14,7 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
 
 const dataJsPath = path.join(__dirname, '..', 'js', 'data.js');
 const dataSrc = fs.readFileSync(dataJsPath, 'utf8');
@@ -29,15 +30,16 @@ function makeSandbox() {
     showToast: () => {},
   };
   vm.createContext(sandbox);
+  sandbox.SupabaseSync = createSupabaseSyncFixture();
   vm.runInContext(dataSrc, sandbox, { filename: 'data.js' });
   vm.runInContext(
     'this.LeagueData = LeagueData; this.AdminActions = AdminActions; ' +
-    'this.FirebaseSync = FirebaseSync; this.getDefaultData = getDefaultData;',
+    'this.SupabaseSync = SupabaseSync; this.getDefaultData = getDefaultData;',
     sandbox, { filename: 'export.js' }
   );
   let cache = sandbox.getDefaultData();
-  sandbox.FirebaseSync.getCache = () => cache;
-  sandbox.FirebaseSync.save = (data) => { cache = data; };
+  sandbox.SupabaseSync.getCache = () => cache;
+  sandbox.SupabaseSync.save = (data) => { cache = data; };
   return sandbox;
 }
 
@@ -71,11 +73,11 @@ const team = AdminActions.addParticipant(seasonId, 'Test Team');
 const names = ['Pick 1', 'Pick 2', 'Pick 3', 'Pick 4', 'Pick 5', 'Pick 6'];
 const players = names.map((name) => AdminActions.addPlayer({ name, position: 'SF', overall: 80, pool: 'green' }));
 
-const cache = sandbox.FirebaseSync.getCache();
+const cache = sandbox.SupabaseSync.getCache();
 const s = cache.seasons[seasonId];
 s.playerDraftPicks = players.map((p, i) => ({ participantId: team.id, playerId: p.id, pickNumber: i + 1 }));
 s.draftComplete = true;
-sandbox.FirebaseSync.save(cache);
+  sandbox.SupabaseSync.save(cache);
 
 AdminActions.initializeRostersFromDraft(seasonId);
 
@@ -112,12 +114,12 @@ check('Test 5: classification survives a manual replace at a RED slot (pick #1)'
 });
 
 check('Test 6: an isJoker entry always classifies as PINK regardless of its original pick color', () => {
-  const cache2 = sandbox.FirebaseSync.getCache();
+  const cache2 = sandbox.SupabaseSync.getCache();
   const roster = cache2.seasons[seasonId].currentRosters[team.id];
   const entry = roster.find((e) => e.draftSlot === 3); // a YELLOW slot
   entry.isJoker = true;
   entry.jokerPosition = 'SF';
-  sandbox.FirebaseSync.save(cache2);
+  sandbox.SupabaseSync.save(cache2);
   const enriched = LeagueData.getCurrentRoster(seasonId, team.id).find((e) => e.draftSlot === 3);
   assertEqual(enriched.classification, 'PINK', 'a Joker always shows PINK, overriding RED/YELLOW');
 });

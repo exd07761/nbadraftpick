@@ -28,6 +28,7 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
 
 const dataJsPath = path.join(__dirname, '..', 'js', 'data.js');
 const dataSrc = fs.readFileSync(dataJsPath, 'utf8');
@@ -49,17 +50,18 @@ function makeSandbox() {
     showToast: () => {},
   };
   vm.createContext(sandbox);
+  sandbox.SupabaseSync = createSupabaseSyncFixture();
   vm.runInContext(dataSrc, sandbox, { filename: 'data.js' });
   vm.runInContext(
     'this.LeagueData = LeagueData; this.AdminActions = AdminActions; ' +
-    'this.FirebaseSync = FirebaseSync; this.getDefaultData = getDefaultData;',
+    'this.SupabaseSync = SupabaseSync; this.getDefaultData = getDefaultData;',
     sandbox,
     { filename: 'export.js' }
   );
 
   let cache = sandbox.getDefaultData();
-  sandbox.FirebaseSync.getCache = () => cache;
-  sandbox.FirebaseSync.save = (data) => { cache = data; };
+  sandbox.SupabaseSync.getCache = () => cache;
+  sandbox.SupabaseSync.save = (data) => { cache = data; };
 
   return sandbox;
 }
@@ -112,7 +114,7 @@ function buildScenario(sandbox) {
   const belowMinRating = AdminActions.addPlayer({ name: 'Too Low', position: 'SG', overall: 50, pool: 'green' });
   const overCapPlayer = AdminActions.addPlayer({ name: 'Way Too Good', position: 'SG', overall: 999, pool: 'green' });
 
-  const cache = sandbox.FirebaseSync.getCache();
+  const cache = sandbox.SupabaseSync.getCache();
   const s = cache.seasons[seasonId];
   s.currentRosters = {
     [pA.id]: [
@@ -126,7 +128,7 @@ function buildScenario(sandbox) {
   };
   s.rostersInitialized = true;
   s.draftComplete = true;
-  sandbox.FirebaseSync.save(cache);
+  sandbox.SupabaseSync.save(cache);
 
   return { seasonId, pA, pB, jokerPlayer, validReplacement, incomingCandidate, belowMinRating, overCapPlayer };
 }
@@ -273,7 +275,7 @@ check('Test 7b: a Joker Swap with the ACTUAL Joker as outgoing still evaluates v
 // ── Test 8 — a plain normal swap (no Joker involved at all) still works ────
 
 check('Test 8: an ordinary normal swap with no Joker involved still commits, updates rosters, and records history/fees', () => {
-  const before = sandbox.FirebaseSync.getCache().seasons[scenario.seasonId];
+  const before = sandbox.SupabaseSync.getCache().seasons[scenario.seasonId];
   const potBefore = before.pot || 0;
   const roster = sandbox.LeagueData.getRosterForTransactions(scenario.seasonId, scenario.pB.id);
   const outgoing = roster.find((e) => !e.isJoker);
@@ -285,7 +287,7 @@ check('Test 8: an ordinary normal swap with no Joker involved still commits, upd
     isJokerSwap: false,
   });
 
-  const after = sandbox.FirebaseSync.getCache().seasons[scenario.seasonId];
+  const after = sandbox.SupabaseSync.getCache().seasons[scenario.seasonId];
   const rosterB = after.currentRosters[scenario.pB.id];
   assertTrue(!rosterB.some((e) => e.playerId === outgoing.playerId), 'outgoing player removed from roster');
   assertTrue(rosterB.some((e) => e.playerId === scenario.incomingCandidate.id), 'incoming player added to roster');
@@ -308,7 +310,7 @@ check('Test 9: committing a normal swap out of the Joker succeeds and the Joker 
     isJokerSwap: false,
   });
   assertTrue(result.valid, 'commit should succeed');
-  const rosterA = sandbox.FirebaseSync.getCache().seasons[scenario.seasonId].currentRosters[scenario.pA.id];
+  const rosterA = sandbox.SupabaseSync.getCache().seasons[scenario.seasonId].currentRosters[scenario.pA.id];
   assertTrue(!rosterA.some((e) => e.playerId === scenario.jokerPlayer.id), 'former Joker player left the roster');
   const newEntry = rosterA.find((e) => e.playerId === scenario.validReplacement.id);
   assertTrue(newEntry && !newEntry.isJoker, 'incoming player is not automatically made Joker by a normal swap');

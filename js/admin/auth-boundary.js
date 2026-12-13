@@ -13,17 +13,11 @@
  * `firebase` global it sets up) — load order: firebase-config.js →
  * data.js → auth-boundary.js → everything else.
  *
- * This app has exactly one admin role (the commissioner) and no
- * per-user permission system — there is one Firebase Auth account (or a
- * small handful, if more than one person needs commissioner access), and
- * "signed in" IS "authenticated as admin". Real per-role authorization,
- * if ever needed, would layer on top of this via Firestore's
- * `request.auth.uid` in firestore.rules, not here.
- *
- * The actual enforcement boundary against bad writes is firestore.rules
- * (`allow write: if request.auth != null`) — requireAuth() below is a
- * fast client-side guard so the UI fails clearly before ever attempting a
- * write that Firestore would reject anyway.
+ * Firebase Auth establishes the signed-in identity. The application sends
+ * that user's ID token to Supabase Third-Party Auth. Supabase RLS policies
+ * and privileged RPC functions (including their commissioner-role checks)
+ * enforce data access and writes on the server. requireAuth() below is only
+ * a client-side UX guard; it is not the security boundary.
  *
  * Creating the commissioner's login: Firebase Console → Authentication →
  * Sign-in method → enable "Email/Password" → Users tab → Add user. See
@@ -113,10 +107,8 @@ const AuthBoundary = (() => {
     },
 
     /**
-     * Guard function. Wrap all AdminActions calls with this. The real
-     * enforcement is firestore.rules — this is a fast client-side check so
-     * the UI fails with a clear message instead of a raw Firestore
-     * permission-denied error.
+     * Client-side UX guard. Supabase RLS and RPC authorization remain the
+     * actual server-side enforcement boundary for data access and writes.
      */
     requireAuth() {
       if (!_currentUser) {

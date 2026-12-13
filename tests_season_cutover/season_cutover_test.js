@@ -17,6 +17,7 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
 const assert = require('assert');
 
 const dataSrc = fs.readFileSync(path.join(__dirname, '..', 'js', 'data.js'), 'utf8');
@@ -32,12 +33,11 @@ function test(name, fn) {
 
 function makeSandbox(opts = {}) {
   const { leagueSeasons = {}, leaguePlayers = {}, nba2k27PoolDocs = {}, nba2kPlayersDocs = {} } = opts;
-  let leagueDoc = { exists: true, data: () => ({ seasons: leagueSeasons, players: leaguePlayers, settings: {} }), metadata: { hasPendingWrites: false } };
+  const initialState = { seasons: leagueSeasons, players: leaguePlayers, settings: {} };
   const writeLog = [];
 
   const sandbox = {
     console,
-    window: { USE_SUPABASE_SYNC: false },
     escapeHtml: (s) => String(s),
     showToast: () => {},
     normalizePlayerName: (n) => String(n).trim().toLowerCase(),
@@ -46,33 +46,6 @@ function makeSandbox(opts = {}) {
     document: { body: { contains: () => true } },
     CORE_POSITIONS: ['PG', 'SG', 'SF', 'PF', 'C'],
     NBA2K_OVERALL_FILTERS: [],
-    firebase: {
-      firestore: () => ({
-        collection: (name) => {
-          if (name === 'league') {
-            return {
-              doc: () => ({
-                onSnapshot: (onNext) => { onNext(leagueDoc); return () => {}; },
-                set: (data) => {
-                  writeLog.push(JSON.parse(JSON.stringify(data)));
-                  if (opts.failWrite) return Promise.reject(new Error('simulated network failure'));
-                  leagueDoc = { exists: true, data: () => data, metadata: { hasPendingWrites: false } };
-                  return Promise.resolve();
-                },
-              }),
-            };
-          }
-          if (name === 'nba2k27_pool') {
-            return { get: () => Promise.resolve({ size: Object.keys(nba2k27PoolDocs).length, docs: Object.keys(nba2k27PoolDocs).map(id => ({ id, data: () => nba2k27PoolDocs[id] })) }) };
-          }
-          if (name === 'nba2k_players') {
-            return { get: () => Promise.resolve({ docs: Object.keys(nba2kPlayersDocs).map(id => ({ id, data: () => nba2kPlayersDocs[id] })) }) };
-          }
-          return { get: () => Promise.resolve({ docs: [] }) };
-        },
-        enablePersistence: () => Promise.resolve(),
-      }),
-    },
      SupabaseQuery: {
       select: async (table, builder) => {
         const rows = table === 'nba2k27_pool'
@@ -92,12 +65,19 @@ function makeSandbox(opts = {}) {
 
   };
   vm.createContext(sandbox);
+  sandbox.SupabaseSync = createSupabaseSyncFixture();
+  sandbox.SupabaseSync.setSaveFailureProvider(() => !!opts.failWrite);
   vm.runInContext(dataSrc, sandbox, { filename: 'data.js' });
+  sandbox.SupabaseSync.setCache(initialState);
   vm.runInContext(sharedUtilsSrc, sandbox, { filename: 'shared-utils.js' });
   vm.runInContext(dbSrc, sandbox, { filename: 'nba2k-database.js' });
-  vm.runInContext('this.FirebaseSync = FirebaseSync; this.LeagueData = LeagueData; this.AdminActions = AdminActions;', sandbox, { filename: 'export.js' });
-  sandbox.FirebaseSync.init();
-  return { LeagueData: sandbox.LeagueData, AdminActions: sandbox.AdminActions, writeLog };
+  vm.runInContext('this.SupabaseSync = SupabaseSync; this.LeagueData = LeagueData; this.AdminActions = AdminActions;', sandbox, { filename: 'export.js' });
+  sandbox.SupabaseSync.init();
+  return {
+    LeagueData: sandbox.LeagueData,
+    AdminActions: sandbox.AdminActions,
+    writeLog: sandbox.SupabaseSync._getSavedData(),
+  };
 }
 
 function baseSeason(overrides = {}) {

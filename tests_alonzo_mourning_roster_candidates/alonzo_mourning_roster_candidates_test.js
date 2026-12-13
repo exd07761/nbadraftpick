@@ -6,6 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
 const { JSDOM } = require('jsdom');
 
 const root = path.join(__dirname, '..');
@@ -23,14 +24,15 @@ function buildScenario(targetDraftSlot = null) {
     showToast() {},
   };
   vm.createContext(dataContext);
+dataContext.SupabaseSync = createSupabaseSyncFixture();
   vm.runInContext(dataSource, dataContext, { filename: 'data.js' });
   vm.runInContext(
-    'this.FirebaseSync = FirebaseSync; this.LeagueData = LeagueData; this.AdminActions = AdminActions; this.getDefaultData = getDefaultData;',
+    'this.SupabaseSync = SupabaseSync; this.LeagueData = LeagueData; this.AdminActions = AdminActions; this.getDefaultData = getDefaultData;',
     dataContext
   );
   let cache = dataContext.getDefaultData();
-  dataContext.FirebaseSync.getCache = () => cache;
-  dataContext.FirebaseSync.save = (data) => { cache = data; };
+  dataContext.SupabaseSync.getCache = () => cache;
+  dataContext.SupabaseSync.save = (data) => { cache = data; };
 
   const season = dataContext.AdminActions.createSeason('Alonzo transfer fixture');
   const maca = dataContext.AdminActions.addParticipant(season.id, 'Maca');
@@ -81,7 +83,7 @@ function buildScenario(targetDraftSlot = null) {
   cache.players[liveMia.id] = liveMia;
   cache.players[liveCha.id] = liveCha;
   cache.players[historicalFreeRecord.id].seasonId = LIVE_SCOPE;
-  dataContext.FirebaseSync.save(cache);
+  dataContext.SupabaseSync.save(cache);
 
   // Marcus Camby is swapped out; the All-Time Miami record remains actively
   // owned by Maca. This is the roster state the pickers must honor.
@@ -89,7 +91,7 @@ function buildScenario(targetDraftSlot = null) {
     participantId: maca.id, outgoingPlayerId: camby.id, incomingPlayerId: swapIn.id,
     isJokerSwap: false,
   });
-  const postSwap = dataContext.FirebaseSync.getCache().seasons[season.id];
+  const postSwap = dataContext.SupabaseSync.getCache().seasons[season.id];
   assert.ok(postSwap.currentRosters[maca.id].some(e => e.playerId === legacyAlonzo.id));
   assert.ok(!postSwap.currentRosters[maca.id].some(e => e.playerId === camby.id));
   assert.equal(postSwap.transactions.at(-1).playersOut[0].playerId, camby.id);
@@ -109,6 +111,7 @@ function buildScenario(targetDraftSlot = null) {
     poolLabel(value) { return ({ blue: 'Blue', green: 'Green', white: 'White' })[value] || '—'; },
   };
   vm.createContext(uiContext);
+uiContext.SupabaseSync = createSupabaseSyncFixture();
   vm.runInContext(rosterSource, uiContext, { filename: 'roster.js' });
   vm.runInContext('this.AdminRosterView = AdminRosterView;', uiContext);
 
@@ -173,7 +176,7 @@ function exerciseTransfer(targetDraftSlot) {
     view._confirmManualTransferReplace(season.id);
   }
 
-  const after = dataContext.FirebaseSync.getCache().seasons[season.id];
+  const after = dataContext.SupabaseSync.getCache().seasons[season.id];
   const sourceRoster = after.currentRosters[maca.id];
   const destinationRoster = after.currentRosters[destination.id];
   assert.equal(sourceRoster.filter(e => e.playerId === legacyAlonzo.id).length, 0);

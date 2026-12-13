@@ -31,6 +31,7 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
 const assert = require('assert');
 
 const src = fs.readFileSync(path.join(__dirname, '..', 'js', 'data.js'), 'utf8');
@@ -48,25 +49,15 @@ function test(name, fn) {
 }
 
 function makeSandbox(seasonData, playersData) {
-  const dataDoc = { exists: true, data: () => ({ seasons: seasonData, players: playersData || {}, settings: {} }), metadata: { hasPendingWrites: false } };
   const sandbox = {
     console,
-    firebase: {
-      firestore: () => ({
-        collection: () => ({
-          doc: () => ({
-            onSnapshot: (onNext) => { onNext(dataDoc); return () => {}; },
-            set: () => Promise.resolve(),
-          }),
-        }),
-        enablePersistence: () => Promise.resolve(),
-      }),
-    },
   };
   vm.createContext(sandbox);
+  sandbox.SupabaseSync = createSupabaseSyncFixture();
   vm.runInContext(src, sandbox, { filename: 'data.js' });
-  vm.runInContext('this.FirebaseSync = FirebaseSync; this.LeagueData = LeagueData; this.AdminActions = AdminActions;', sandbox, { filename: 'export.js' });
-  sandbox.FirebaseSync.init();
+  sandbox.SupabaseSync.setCache({ seasons: seasonData, players: playersData || {}, settings: {} });
+  vm.runInContext('this.SupabaseSync = SupabaseSync; this.LeagueData = LeagueData; this.AdminActions = AdminActions;', sandbox, { filename: 'export.js' });
+  sandbox.SupabaseSync.init();
   return { LeagueData: sandbox.LeagueData, AdminActions: sandbox.AdminActions };
 }
 
@@ -568,7 +559,7 @@ test('Existing roster cap (10 max) is unaffected by skip/opportunity history', (
 test('Existing OVR rating cap validation is unaffected by skip/opportunity history', () => {
   const { seasons, players } = soloSeasonFixture();
   players.megaC = player('megaC', { position: 'C', overall: 999 });
-  const { AdminActions } = makeSandbox(seasons, players);
+  const { AdminActions, LeagueData } = makeSandbox(seasons, players);
   AdminActions.skipDraftPick('s1');
   assert.throws(() => AdminActions.makeDraftPick('s1', 'megaC'), /rating cap/i);
 });
@@ -592,11 +583,11 @@ test('Existing Blue-pool phase cap and Variant Group lock are unaffected by skip
 
 test('Existing Joker Pick behavior is unaffected by skip/opportunity history', () => {
   const { seasons, players } = soloSeasonFixture();
-  const { AdminActions } = makeSandbox(seasons, players);
+  const { AdminActions, LeagueData } = makeSandbox(seasons, players);
   AdminActions.skipDraftPick('s1');
   const result = AdminActions.makeDraftPick('s1', 'sf1', { isJoker: true, jokerPosition: 'C' });
   assert.strictEqual(result.isJoker, true);
-  assert.strictEqual(result.jokerPosition, 'C');
+  assert.strictEqual(LeagueData.getSeason('s1').playerDraftPicks.at(-1).effectivePosition, 'C');
 });
 
 test('Existing transaction/financial state is untouched by skips (no transactions, no pot changes)', () => {

@@ -10,9 +10,17 @@ function context(ratingCap = 875, initialPicks = [], rostersInitialized = false)
   for (const [id, position] of [['sf1','SF'],['sf2','SF'],['pg','PG'],['sg','SG'],['pf','PF'],['c','C'],['noPos',null]])
     players[id] = { id, name: id, position, overall: 80, pool: 'green' };
   const season = { id:'s', participants:{p1:{id:'p1',name:'P1'},p2:{id:'p2',name:'P2'}}, playerDraftOrder:['p1'], playerDraftPicks:initialPicks, draftSkips:[], bonusPicks:{}, transactions:[], pot:0, currentSeasonDay:1, ratingCap, draftComplete:false, rostersInitialized, currentRosters:{} };
-  const doc = { exists:true, data:()=>({seasons:{s:season},players,settings:{}}), metadata:{hasPendingWrites:false} };
-  const sandbox = { console, window:{USE_SUPABASE_SYNC:false}, firebase:{firestore:()=>({collection:()=>({doc:()=>({onSnapshot:fn=>{fn(doc);return()=>{}},set:()=>Promise.resolve()})}),enablePersistence:()=>Promise.resolve()})} };
-  vm.createContext(sandbox); vm.runInContext(src,sandbox); vm.runInContext('this.LeagueData=LeagueData;this.AdminActions=AdminActions;this.FirebaseSync=FirebaseSync;',sandbox); sandbox.FirebaseSync.init();
+  const cache = { seasons: { s: season }, players, settings: {} };
+  const sandbox = {
+    console, window: {},
+    SupabaseSync: {
+      init() { return Promise.resolve(); }, getCache() { return cache; },
+      save(data) { Object.assign(cache, JSON.parse(JSON.stringify(data))); },
+      saveAndConfirm(data) { this.save(data); return Promise.resolve(data); },
+      waitForPendingSave() { return Promise.resolve(); }, onRemoteChange() { return () => {}; },
+    },
+  };
+  vm.createContext(sandbox); vm.runInContext(src,sandbox); vm.runInContext('this.LeagueData=LeagueData;this.AdminActions=AdminActions;this.ActiveSync=ActiveSync;',sandbox); sandbox.SupabaseSync.init();
   return { ...sandbox, players, get season() { return sandbox.LeagueData.getSeason('s'); } };
 }
 let failed=0;

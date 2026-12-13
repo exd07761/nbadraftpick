@@ -2,6 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
 const assert = require('assert');
 
 const root = path.join(__dirname, '..');
@@ -34,6 +35,7 @@ const sandbox = {
   } },
 };
 vm.createContext(sandbox);
+  sandbox.SupabaseSync = createSupabaseSyncFixture();
 vm.runInContext(fs.readFileSync(path.join(root, 'js/data.js'), 'utf8'), sandbox, { filename: 'data.js' });
 vm.runInContext(fs.readFileSync(path.join(root, 'js/shared-utils.js'), 'utf8'), sandbox, { filename: 'shared-utils.js' });
 vm.runInContext(fs.readFileSync(path.join(root, 'js/admin/nba2k-database.js'), 'utf8'), sandbox, { filename: 'nba2k-database.js' });

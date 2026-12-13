@@ -21,10 +21,9 @@
  * formatStatus, but does not itself define any shared utilities — see
  * shared-utils.js for those.
  *
- * Bootstrap (Firebase integration): FirebaseSync (data.js) resolves
- * asynchronously on first page load — loadData() has nothing to return
- * before its first Firestore snapshot arrives, so the initial navigate()
- * call is held until FirebaseSync.init() resolves. See #bootLoading in
+ * Bootstrap: SupabaseSync loads league_state/main on first page load, so
+ * the initial navigate() call waits until ActiveSync.init() resolves.
+ * See #bootLoading in
  * index.html.
  */
 
@@ -112,7 +111,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   const bootEl = document.getElementById('bootLoading');
   // LiveNba2k27PoolCache.ensureLoaded() joins the same boot gate as
-  // FirebaseSync.init() (NBA2K27 live-pool redesign, js/data.js) so the
+  // ActiveSync.init() (NBA2K27 live-pool integration, js/data.js) so the
   // public Draft/Roster/Players pages can resolve a live-pool-scoped
   // season's players the moment they first render, with no per-view
   // loading state of their own. Logged, not fatal, on failure — the rest
@@ -138,7 +137,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (bootEl) bootEl.classList.add('hidden');
 
   // Live updates: when an admin saves a change (a trade, a score, a new
-  // draft pick...), Firestore pushes it here too — re-render whatever
+  // draft pick...), Supabase Realtime invalidates state — re-render whatever
   // public page is currently open so visitors see it without refreshing.
   ActiveSync.onRemoteChange(() => {
     if (currentRoute) navigate(currentRoute);

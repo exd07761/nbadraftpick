@@ -4,11 +4,11 @@
  * Supabase project configuration and client initialization — the
  * Supabase-side counterpart to js/firebase-config.js.
  *
- * PHASE 6.1 STATUS: this file is purely additive infrastructure. It is
- * NOT yet loaded by index.html or admin.html, and nothing in js/data.js
- * or anywhere else references it. Creating it does not change any
- * application behavior — the app continues to run entirely on Firebase
- * until a later Phase 6 step explicitly wires this in.
+ * Runtime: loaded by both index.html and admin.html. Supabase is the
+ * application's data store; js/supabase-sync.js reads and writes the
+ * canonical public.league_state row. Firebase Authentication remains the
+ * admin identity provider and supplies ID tokens for Supabase Third-Party
+ * Auth. Firestore is not used by the browser application.
  *
  * Requires the Supabase JS client library (loaded via a classic
  * <script> tag from a CDN — see the "Next step" note below — matching
@@ -21,14 +21,9 @@
  * server-side: RLS policies plus each RPC's own require_commissioner()
  * check, never anything client-side.
  *
- * NEXT STEP (not done in this file, requires separate approval):
- *   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
- *   <script src="js/supabase-config.js"></script>
- * added to index.html / admin.html, load order: Supabase SDK ->
- * supabase-config.js -> (existing Firebase scripts, unchanged) ->
- * data.js -> everything else. Firebase's own script tags and load order
- * are untouched by this or that future step — both stacks coexist until
- * Firebase is explicitly retired at the end of Phase 6.
+ * Load order: Firebase app/auth SDK and firebase-config.js initialize
+ * Firebase Authentication; then the Supabase JS SDK and this file create
+ * SupabaseClient; SupabaseSync and data.js load after this module.
  */
 
 const SUPABASE_URL = "https://hsazfgivpxmdueyxmjpp.supabase.co";
@@ -51,7 +46,7 @@ const SUPABASE_ANON_KEY =
 // signed in, so reads that don't require auth keep working.
 const SupabaseClient = (() => {
   if (typeof window === "undefined" || !window.supabase) {
-    // The CDN script tag hasn't been added yet (see NEXT STEP above) —
+    // The CDN script tag may not have loaded —
     // fail loudly rather than silently exporting `null` and letting a
     // much-later, confusing error surface instead.
     console.error(

@@ -25,7 +25,7 @@
 </head>
 <body>
 
-  <!-- ── Boot loading (shown until the first Firestore snapshot arrives) ──── -->
+  <!-- ── Boot loading (shown until Supabase state loads) ──── -->
   <div id="bootLoading" class="boot-loading">
     <div class="boot-loading-spinner"></div>
     <p>Loading…</p>
@@ -112,9 +112,7 @@
     </div>
   </div>
 
-  <!-- Phase 6.2: Supabase client, dormant/parallel to Firebase above.
-       Nothing in the app calls SupabaseClient yet — this only makes the
-       client available for the query/read layer built in later steps. -->
+  <!-- Supabase is the application data store. -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="js/supabase-config.js"></script>
   <script src="js/supabase-query.js"></script>
@@ -124,8 +122,7 @@
   <script src="js/supabase-reads-schedule.js"></script>
   <script src="js/supabase-reads-nba2k27.js"></script>
 
-  <!-- Data layer (read-only public access) -->
-  <script>window.USE_SUPABASE_SYNC = true;</script>
+  <!-- Data layer -->
   <script src="js/supabase-sync.js"></script>
   <script src="js/data.js"></script>
 

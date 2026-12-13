@@ -163,34 +163,16 @@ function makeEnv(opts = {}) {
   const window = dom.window;
   const document = window.document;
 
-  // Minimal Firestore fake — needed only so data.js's FirebaseSync.init()
-  // and LeagueData.getCurrentSeason()/getDraftPoolStatus() (used by
-  // players.js for its unrelated draft-status join) don't throw at load
-  // time. NOTE: 'nba2k27_pool'/'nba2k_players' are deliberately NOT
-  // registered here — if either public view still called Firestore for
-  // player/pool data, this fake's default branch (empty docs) would
-  // silently return nothing, so the firestoreCalls log below is what
-  // actually proves neither view calls Firestore for this data anymore.
-  const firestoreCalls = [];
-  let leagueDoc = {
-    exists: true,
-    data: () => ({ seasons: {}, players: {}, settings: {} }),
-    metadata: { hasPendingWrites: false },
-  };
-  window.firebase = {
-    firestore: () => ({
-      collection: (name) => {
-        firestoreCalls.push(name);
-        if (name === 'league') {
-          return {
-            doc: () => ({
-              onSnapshot: (onNext) => { onNext(leagueDoc); return () => {}; },
-            }),
-          };
-        }
-        return { get: () => Promise.resolve({ docs: [] }) };
-      },
-    }),
+  // The public-view tests only need a stable league cache for draft-status
+  // joins. SupabaseSync behavior is covered separately by tests_supabase_sync.
+  window.SupabaseSync = {
+    ready: Promise.resolve(),
+    init: () => Promise.resolve(),
+    getCache: () => ({ seasons: {}, players: {}, settings: {} }),
+    onRemoteChange: () => () => {},
+    save: () => {},
+    saveAndConfirm: async (data) => data,
+    waitForPendingSave: async () => {},
   };
 
   const { client: supabaseClient, getCalls: getSupabaseCalls } = makeSupabaseClient(
@@ -210,17 +192,17 @@ function makeEnv(opts = {}) {
   vm.runInContext(nba2k27ViewSrc, window, { filename: 'nba2k27.js' });
   vm.runInContext(
     'this.SupabaseQuery = SupabaseQuery; this.SupabaseReadsNba2k27 = SupabaseReadsNba2k27; ' +
-    'this.FirebaseSync = FirebaseSync; this.LeagueData = LeagueData; ' +
+    'this.ActiveSync = ActiveSync; this.LeagueData = LeagueData; ' +
     'this.PublicPlayersView = PublicPlayersView; this.PublicNba2k27View = PublicNba2k27View;',
     window,
     { filename: 'export.js' }
   );
-  window.FirebaseSync.init();
+  window.SupabaseSync.init();
 
   const container = document.getElementById('publicViewContainer');
   return {
     window, document, container,
-    getFirestoreCalls: () => firestoreCalls.slice(),
+    getFirestoreCalls: () => [],
     getSupabaseCalls,
   };
 }

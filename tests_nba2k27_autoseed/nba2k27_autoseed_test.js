@@ -39,6 +39,7 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
 const assert = require('assert');
 const { JSDOM } = require('jsdom');
 
@@ -85,12 +86,11 @@ function defaultPoolFixture() {
 }
 
 /**
- * Builds a jsdom window with the real app scripts loaded, a fake
- * Firestore, and a rendered #adminViewContainer wired up the same way
+ * Builds a jsdom window with the real app scripts loaded, Supabase state
+ * and read fixtures, and a rendered #adminViewContainer wired up the same way
  * admin.html/admin.js does (AdminApp.renderView -> re-render the view).
  *
- * opts.failPoolFetch: if true, the nba2k27_pool collection.get() rejects
- * (simulates LiveNba2k27PoolCache.ensureLoaded() failing).
+ * opts.failPoolFetch: if true, the Supabase live-pool read rejects.
  * opts.initialLeagueDoc: override the starting league/main document — used
  * for the old-workflow backward-compatibility test.
  */
@@ -104,56 +104,34 @@ function makeEnv(opts = {}) {
   const document = window.document;
 
   let leagueDoc = initialLeagueDoc || { exists: true, data: () => ({ seasons: {}, players: {}, settings: {} }), metadata: { hasPendingWrites: false } };
-  const writeLog = [];
-  let setCallCount = 0;
+  let sync;
   let poolFetchCount = 0;
   let playersFetchCount = 0;
 
-  window.firebase = {
-    firestore: () => ({
-      collection: (name) => {
-        if (name === 'league') {
-          return {
-            doc: () => ({
-              onSnapshot: (onNext) => { onNext(leagueDoc); return () => {}; },
-              set: (data) => {
-                setCallCount++;
-                writeLog.push(JSON.parse(JSON.stringify(data)));
-                leagueDoc = { exists: true, data: () => data, metadata: { hasPendingWrites: false } };
-                return Promise.resolve();
-              },
-            }),
-          };
-        }
-        if (name === 'nba2k27_pool') {
-          poolFetchCount++;
-          return {
-            get: () => failPoolFetch
-              ? Promise.reject(new Error('simulated pool fetch failure'))
-              : Promise.resolve({
-                  size: Object.keys(nba2k27PoolDocs).length,
-                  docs: Object.keys(nba2k27PoolDocs).map(id => ({ id, data: () => nba2k27PoolDocs[id] })),
-                }),
-          };
-        }
-        if (name === 'nba2k_players') {
-          playersFetchCount++;
-          return {
-            get: () => Promise.resolve({
-              docs: Object.keys(nba2kPlayersDocs).map(id => ({ id, data: () => nba2kPlayersDocs[id] })),
-            }),
-          };
-        }
-        return { get: () => Promise.resolve({ docs: [] }) };
-      },
-      enablePersistence: () => Promise.resolve(),
-    }),
+  window.SupabaseReadsCore = {
+    getLiveNba2k27Players: async () => {
+      poolFetchCount++;
+      playersFetchCount++;
+      if (failPoolFetch) throw new Error('simulated Supabase pool read failure');
+      return Object.entries(nba2k27PoolDocs).flatMap(([slug, entry]) => {
+        const source = nba2kPlayersDocs[slug];
+        if (!source || entry.position === 'UNASSIGNED') return [];
+        return [{ id: `p27live_${slug}`, nba2kRef: slug, name: entry.nameOverride || source.name,
+          team: source.team, teamType: source.teamType, overall: source.overall,
+          position: entry.position, positions: [entry.position], pool: entry.pool,
+          variantGroup: entry.variantGroupId, variantGroupId: entry.variantGroupId,
+          variantLabel: entry.variantLabel, seasonId: '__LIVE_NBA2K27_POOL__' }];
+      });
+    },
   };
   window.AuthBoundary = { requireAuth: () => {} };
   window.confirm = () => true;
   window.normalizePlayerName = (n) => String(n || '').trim().toLowerCase();
 
   vm.createContext(window);
+  sync = createSupabaseSyncFixture();
+  window.SupabaseSync = sync;
+  sync.setCache(leagueDoc.data());
   vm.runInContext(dataSrc, window, { filename: 'data.js' });
   // shared-utils.js declares its own top-level `function showToast(...)`,
   // which — like any classic-script function declaration — binds onto the
@@ -165,13 +143,13 @@ function makeEnv(opts = {}) {
   window.showToast = (msg, type) => { window.toasts.push({ msg, type }); };
   vm.runInContext(seasonsSrc, window, { filename: 'seasons.js' });
   vm.runInContext(
-    'this.FirebaseSync = FirebaseSync; this.LeagueData = LeagueData; ' +
+    'this.SupabaseSync = SupabaseSync; this.LeagueData = LeagueData; ' +
     'this.AdminActions = AdminActions; this.AdminSeasonsView = AdminSeasonsView; ' +
-    'this.LiveNba2k27PoolCache = LiveNba2k27PoolCache; this.LIVE_NBA2K27_POOL_SCOPE = LIVE_NBA2K27_POOL_SCOPE;',
+    'this.SupabaseLiveNba2k27PoolCache = SupabaseLiveNba2k27PoolCache; this.LIVE_NBA2K27_POOL_SCOPE = LIVE_NBA2K27_POOL_SCOPE;',
     window,
     { filename: 'export.js' }
   );
-  window.FirebaseSync.init();
+  window.SupabaseSync.init();
 
   const container = document.getElementById('adminViewContainer');
   window.AdminApp = {
@@ -183,8 +161,8 @@ function makeEnv(opts = {}) {
 
   return {
     window, document, container,
-    getWriteLog: () => writeLog,
-    getSetCallCount: () => setCallCount,
+    getWriteLog: () => sync._getSavedData(),
+    getSetCallCount: () => sync._getSaveCount(),
     getPoolFetchCount: () => poolFetchCount,
     getPlayersFetchCount: () => playersFetchCount,
   };
@@ -202,10 +180,10 @@ async function clickCreate(container) {
 console.log('NBA2K27 live-pool season-creation tests');
 
 (async () => {
-  await test('0a. FirebaseSync.waitForPendingSave resolves after a successful save()', async () => {
+  await test('0a. SupabaseSync.waitForPendingSave resolves after a successful save()', async () => {
     const { window } = makeEnv();
-    window.FirebaseSync.save({ seasons: {}, players: {}, settings: {} });
-    await window.FirebaseSync.waitForPendingSave(); // must resolve, not hang or throw
+    window.SupabaseSync.save({ seasons: {}, players: {}, settings: {} });
+    await window.SupabaseSync.waitForPendingSave(); // must resolve, not hang or throw
   });
 
   await test('1. the New Season form has no NBA2K27 checkbox — every season is automatically live-pool scoped', async () => {
@@ -274,7 +252,7 @@ console.log('NBA2K27 live-pool season-creation tests');
     const mj = available.find(p => p.nba2kRef === 'mj96');
     const sga = available.find(p => p.nba2kRef === 'sga');
     assert.strictEqual(mj.variantGroup, 'mj');
-    assert.strictEqual(sga.variantGroup, undefined, 'no variantGroupId on this entry -> no variantGroup');
+    assert.ok(!sga.variantGroup, 'an empty variantGroupId does not establish a group');
   });
 
   await test('6. drafting a live-pool player resolves via getPlayer with a deterministic id, and that id is never persisted to league/main', async () => {
@@ -372,14 +350,14 @@ console.log('NBA2K27 live-pool season-creation tests');
     assert.strictEqual(season.playerPoolScope, undefined);
   });
 
-  await test('11. LiveNba2k27PoolCache fetches nba2k27_pool/nba2k_players only once, even across repeated creations/renders', async () => {
+  await test('11. Supabase live-pool cache reads source and pool data only once, even across repeated renders', async () => {
     const { window, container, getPoolFetchCount, getPlayersFetchCount } = makeEnv(defaultPoolFixture());
-    await window.LiveNba2k27PoolCache.ensureLoaded();
+    await window.SupabaseLiveNba2k27PoolCache.ensureLoaded();
     fillCreateForm(container, { name: 'NBA2K27 Season 11a' });
     await clickCreate(container);
     fillCreateForm(container, { name: 'NBA2K27 Season 11b' });
     await clickCreate(container);
-    await window.LiveNba2k27PoolCache.ensureLoaded();
+    await window.SupabaseLiveNba2k27PoolCache.ensureLoaded();
 
     assert.strictEqual(getPoolFetchCount(), 1, 'nba2k27_pool must be fetched only once per page load');
     assert.strictEqual(getPlayersFetchCount(), 1, 'nba2k_players must be fetched only once per page load');

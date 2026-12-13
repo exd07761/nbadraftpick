@@ -48,14 +48,12 @@ async function checkAsync(label, fn) {
   }
 }
 
-// ── Static check: this file must never reference nba2k27_pool ───────────
-// The simplest, most direct way to prove requirement #13 (the importer
-// does not write to nba2k27_pool): the string itself must not appear
-// anywhere in the source at all — not in a table name, not in an RPC
-// name, not in a comment describing a real code path.
-check('source file never references nba2k27_pool', () => {
-  assert.strictEqual(source.includes('nba2k27_pool'), false,
-    'nba2k-import.js must not reference nba2k27_pool anywhere');
+// ── Static check: pool-position changes use the authorized RPC ─────────
+check('source never mutates nba2k27_pool directly', () => {
+  assert.ok(source.includes('sync_nba2k27_green_positions'),
+    'position synchronization must remain explicit');
+  assert.ok(!/\.(?:insert|update|delete|upsert)\s*\(/.test(source),
+    'importer must not issue direct table mutations');
 });
 
 // ── A minimal fake DOM, just enough for _validateAndPreview/_runImport ──
@@ -442,7 +440,9 @@ console.log('_validateAndPreview() / _runImport() — integration checks');
     await Nba2kImport._runImport(container);
     const sync = supabase.calls.rpc.find(c => c.name === 'sync_nba2k27_green_positions');
     assert.ok(sync, 'assigned Green position should invoke the position-sync RPC');
-    assert.deepStrictEqual(sync.params.p_updates, [{ nba2k_ref: 'demar-derozan', position: 'SG' }]);
+    assert.strictEqual(JSON.stringify(sync.params.p_updates), JSON.stringify([
+      { nba2k_ref: 'demar-derozan', position: 'SG' },
+    ]));
   });
 
   await checkAsync('Current existing players are updated when their rating drops below 75', async () => {

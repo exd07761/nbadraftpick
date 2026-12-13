@@ -8,15 +8,18 @@
  * fields, read-only).
  *
  * Same vm-sandbox pattern as tests_p7–p12: real source files run
- * unmodified inside a fake DOM + in-memory fake Firestore.
+ * unmodified inside a fake DOM + shared Supabase fixture.
  */
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { createSupabaseSyncFixture } = require('../tests/helpers/supabase-sync-fixture');
+const { createSupabaseDatabaseFixture } = require('../tests/helpers/supabase-database-fixture');
 
 const dbSrc = fs.readFileSync(path.join(__dirname, '..', 'js', 'admin', 'nba2k-database.js'), 'utf8');
 const publicSrc = fs.readFileSync(path.join(__dirname, '..', 'js', 'views', 'nba2k27.js'), 'utf8');
 const sharedUtilsSrc = fs.readFileSync(path.join(__dirname, '..', 'js', 'shared-utils.js'), 'utf8');
+const supabaseReadsSrc = fs.readFileSync(path.join(__dirname, '..', 'js', 'supabase-reads-nba2k27.js'), 'utf8');
 
 class FakeClassList {
   constructor(el) { this.el = el; }
@@ -56,30 +59,7 @@ class FakeElement {
 function makeAdminSandbox() {
   const nba2kPlayersDocs = {};
   const nba2k27Docs = {};
-  const nba2kPlayersWrites = [];
-  const leagueMainWrites = [];
-
-  function makeDocRef(collectionName, id) {
-    return {
-      id,
-      set: (data, options) => {
-        const merge = !!(options && options.merge);
-        if (collectionName === 'nba2k_players') { nba2kPlayersWrites.push({ id, data }); return Promise.resolve(); }
-        if (collectionName === 'league') { leagueMainWrites.push({ id, data }); return Promise.resolve(); }
-        if (collectionName === 'nba2k27_pool') {
-          const del = 'DELETE_SENTINEL';
-          const existing = nba2k27Docs[id] || {};
-          const merged = merge ? { ...existing } : {};
-          Object.keys(data).forEach(k => {
-            if (data[k] === del) delete merged[k]; else merged[k] = data[k];
-          });
-          nba2k27Docs[id] = merged;
-        }
-        return Promise.resolve();
-      },
-      delete: () => { delete nba2k27Docs[id]; return Promise.resolve(); },
-    };
-  }
+  const dbFixture = createSupabaseDatabaseFixture({ players: nba2kPlayersDocs, pool: nba2k27Docs });
 
   const sandbox = {
     console,
@@ -97,61 +77,35 @@ function makeAdminSandbox() {
     AdminActions: { addPlayer: () => { throw new Error('should never be called'); } },
     NBA2K_OVERALL_FILTERS: [],
     CORE_POSITIONS: ['PG', 'SG', 'SF', 'PF', 'C'],
-    firebase: {
-      firestore: () => ({
-        collection: (name) => ({
-          get: () => {
-            if (name === 'nba2k_players') return Promise.resolve({ docs: Object.keys(nba2kPlayersDocs).map(id => ({ id, data: () => nba2kPlayersDocs[id] })) });
-            if (name === 'nba2k27_pool') return Promise.resolve({ docs: Object.keys(nba2k27Docs).map(id => ({ id, data: () => nba2k27Docs[id] })) });
-            return Promise.resolve({ docs: [] });
-          },
-          doc: (id) => makeDocRef(name, id),
-        }),
-        batch: () => ({ set() {}, commit() { return Promise.resolve(); } }),
-      }),
-    },
   };
-  sandbox.firebase.firestore.FieldValue = { delete: () => 'DELETE_SENTINEL' };
   vm.createContext(sandbox);
+  sandbox.SupabaseSync = createSupabaseSyncFixture();
+  sandbox.SupabaseQuery = { select: (table, build) => dbFixture.select(table, build), callWriteRpc: (name, args) => dbFixture.callWriteRpc(name, args) };
+  sandbox.SupabaseLiveNba2k27PoolCache = { invalidate: () => {} };
   vm.runInContext(sharedUtilsSrc, sandbox, { filename: 'shared-utils.js' });
   vm.runInContext(dbSrc, sandbox, { filename: 'nba2k-database.js' });
   vm.runInContext('this.Nba2k27PoolView = Nba2k27PoolView;', sandbox, { filename: 'export.js' });
-  return { sandbox, nba2kPlayersDocs, nba2k27Docs, nba2kPlayersWrites, leagueMainWrites };
+  return { sandbox, nba2kPlayersDocs, nba2k27Docs, dbFixture };
 }
 
 function makePublicSandbox() {
   const nba2kPlayersDocs = {};
   const nba2k27Docs = {};
-  const writes = [];
+  const dbFixture = createSupabaseDatabaseFixture({ players: nba2kPlayersDocs, pool: nba2k27Docs });
   const sandbox = {
     console,
     document: { body: { contains: () => true } },
     escapeHtml: (s) => String(s),
     CORE_POSITIONS: ['PG', 'SG', 'SF', 'PF', 'C'],
-    firebase: {
-      firestore: () => ({
-        collection: (name) => ({
-          get: () => name === 'nba2k27_pool'
-            ? Promise.resolve({ docs: Object.keys(nba2k27Docs).map(id => ({ id, data: () => nba2k27Docs[id] })) })
-            : Promise.resolve({ docs: [] }),
-          where: (fp, op, values) => ({
-            get: () => Promise.resolve({ docs: values.filter(id => nba2kPlayersDocs[id]).map(id => ({ id, data: () => nba2kPlayersDocs[id] })) }),
-          }),
-          doc: (id) => ({
-            set: (d) => { writes.push({ collection: name, id, data: d }); return Promise.resolve(); },
-            update: (d) => { writes.push({ collection: name, id, data: d }); return Promise.resolve(); },
-            delete: () => { writes.push({ collection: name, id, action: 'delete' }); return Promise.resolve(); },
-          }),
-        }),
-      }),
-    },
   };
-  sandbox.firebase.firestore.FieldPath = { documentId: () => '__ID__' };
   vm.createContext(sandbox);
+  sandbox.SupabaseSync = createSupabaseSyncFixture();
+  sandbox.SupabaseQuery = { select: (table, build) => dbFixture.select(table, build) };
   vm.runInContext(sharedUtilsSrc, sandbox, { filename: 'shared-utils.js' });
+  vm.runInContext(supabaseReadsSrc, sandbox, { filename: 'supabase-reads-nba2k27.js' });
   vm.runInContext(publicSrc, sandbox, { filename: 'nba2k27.js' });
   vm.runInContext('this.PublicNba2k27View = PublicNba2k27View;', sandbox, { filename: 'export.js' });
-  return { sandbox, nba2kPlayersDocs, nba2k27Docs, writes };
+  return { sandbox, nba2kPlayersDocs, nba2k27Docs, dbFixture };
 }
 
 let pass = 0, fail = 0;
@@ -173,7 +127,6 @@ async function saveManualEdit(view, container, slug, { name = '', overall = '', 
   const editEl = container.querySelector('#nba2k27mgmtEdit');
   editEl.querySelector('#nba2k27EditName').value = name;
   editEl.querySelector('#nba2k27EditOverall').value = overall;
-  editEl.querySelector('#nba2k27EditTeam').value = team;
   const posSelect = editEl.querySelector('#nba2k27EditPosition');
   posSelect.value = position !== undefined ? position : posSelect.value;
   editEl.querySelector('#nba2k27EditVariantGroup').value = variantGroup;
@@ -204,10 +157,10 @@ async function saveManualEdit(view, container, slug, { name = '', overall = '', 
 
   await saveManualEdit(view, container, 'player-a', { name: 'Corrected Name', overall: '97', team: 'BOS', position: 'SG' });
 
-  await check('override saved: nba2k27_pool carries the override fields', () => {
+  await check('override saved: Supabase pool row carries supported override fields', () => {
     assertEqual(nba2k27Docs['player-a'].nameOverride, 'Corrected Name');
     assertEqual(nba2k27Docs['player-a'].overallOverride, 97);
-    assertEqual(nba2k27Docs['player-a'].teamOverride, 'BOS');
+    assertEqual(nba2k27Docs['player-a'].teamOverride, undefined, 'team override was retired from the current RPC contract');
   });
   await check('override saved: source nba2k_players is untouched', () => {
     assertEqual(nba2kPlayersDocs['player-a'].name, 'Player A');
@@ -224,15 +177,15 @@ async function saveManualEdit(view, container, slug, { name = '', overall = '', 
     const row = view._buildRows().find(r => r.slug === 'player-a');
     assertEqual(row.effectiveName, 'Corrected Name');
     assertEqual(row.effectiveOverall, 97);
-    assertEqual(row.effectiveTeam, 'BOS');
+    assertEqual(row.effectiveTeam, 'LAL', 'the current pool RPC has no team override column');
   });
 
   // Clear the overrides — empty fields should remove them, falling back to source.
   await saveManualEdit(view, container, 'player-a', { name: '', overall: '', team: '', position: 'SG' });
-  await check('empty override fields remove the override (FieldValue.delete)', () => {
-    assertEqual(Object.prototype.hasOwnProperty.call(nba2k27Docs['player-a'], 'nameOverride'), false);
-    assertEqual(Object.prototype.hasOwnProperty.call(nba2k27Docs['player-a'], 'overallOverride'), false);
-    assertEqual(Object.prototype.hasOwnProperty.call(nba2k27Docs['player-a'], 'teamOverride'), false);
+  await check('empty override fields remove the override (SQL NULL)', () => {
+    assertEqual(nba2k27Docs['player-a'].nameOverride, null, 'nullable override is cleared as SQL NULL');
+    assertEqual(nba2k27Docs['player-a'].overallOverride, null, 'nullable override is cleared as SQL NULL');
+    assertEqual(nba2k27Docs['player-a'].teamOverride, undefined, 'team override is absent from the current RPC contract');
   });
   await check('after clearing, effective values fall back to source again', () => {
     const row = view._buildRows().find(r => r.slug === 'player-a');
@@ -248,7 +201,7 @@ async function saveManualEdit(view, container, slug, { name = '', overall = '', 
   editEl.querySelector('#nba2k27EditPosition').value = 'PG';
   await editEl.querySelector('#nba2k27EditSaveBtn').onclick();
   await check('validation: overall out of 0-99 range is rejected, not saved', () => {
-    assertEqual(Object.prototype.hasOwnProperty.call(nba2k27Docs['player-a'], 'overallOverride'), false);
+    assertEqual(nba2k27Docs['player-a'].overallOverride, null);
     assertTruthy(editEl.querySelector('#nba2k27EditError').innerHTML.length > 0, 'error message shown');
   });
 
@@ -257,7 +210,7 @@ async function saveManualEdit(view, container, slug, { name = '', overall = '', 
   editEl.querySelector('#nba2k27EditVariantGroup').value = '';
   await editEl.querySelector('#nba2k27EditSaveBtn').onclick();
   await check('validation: a variant label without a group ID is rejected', () => {
-    assertEqual(Object.prototype.hasOwnProperty.call(nba2k27Docs['player-a'], 'variantLabel'), false);
+    assertEqual(nba2k27Docs['player-a'].variantLabel, null);
   });
 })();
 
@@ -317,7 +270,7 @@ async function saveManualEdit(view, container, slug, { name = '', overall = '', 
   // Remove mj-wiz from the group by clearing the field.
   await saveManualEdit(view, container, 'mj-wiz', { position: 'SF', variantGroup: '', variantLabel: '' });
   await check('variant removal: clearing the group ID removes membership', () => {
-    assertEqual(Object.prototype.hasOwnProperty.call(nba2k27Docs['mj-wiz'], 'variantGroupId'), false);
+    assertEqual(nba2k27Docs['mj-wiz'].variantGroupId, null);
   });
   await check('variant removal: the OTHER two members remain grouped, untouched', () => {
     assertEqual(nba2k27Docs['mj-96'].variantGroupId, 'michael-jordan');
@@ -364,7 +317,7 @@ async function saveManualEdit(view, container, slug, { name = '', overall = '', 
 
 // ── No modification to nba2k_players or league/main, anywhere ────────────
 (async () => {
-  const { sandbox, nba2kPlayersDocs, nba2k27Docs, nba2kPlayersWrites, leagueMainWrites } = makeAdminSandbox();
+  const { sandbox, nba2kPlayersDocs, nba2k27Docs, dbFixture } = makeAdminSandbox();
   Object.assign(nba2kPlayersDocs, { 'p1': { name: 'P1', team: 'T', teamType: 'curr', overall: 80 } });
   Object.assign(nba2k27Docs, { 'p1': { nba2kRef: 'p1', pool: 'green', position: 'PG', selectedAt: 'x', updatedAt: 'x' } });
   const view = sandbox.Nba2k27PoolView;
@@ -373,16 +326,16 @@ async function saveManualEdit(view, container, slug, { name = '', overall = '', 
   await saveManualEdit(view, container, 'p1', { name: 'Edited', overall: '90', team: 'NEW', position: 'SG', variantGroup: 'g1', variantLabel: 'v1' });
 
   await check('10. zero writes to nba2k_players from Manual Edit', () => {
-    assertEqual(nba2kPlayersWrites.length, 0);
+    assertEqual(dbFixture.rpcCalls.some(call => call.name === 'bulk_upsert_nba2k_players'), false);
   });
   await check('zero writes to league/main from Manual Edit', () => {
-    assertEqual(leagueMainWrites.length, 0);
+    assertEqual(dbFixture.rpcCalls.every(call => call.name === 'update_nba2k27_pool_manual_edit'), true);
   });
 })();
 
 // ── Public page: effective values + variant display, strictly read-only ──
 (async () => {
-  const { sandbox, nba2kPlayersDocs, nba2k27Docs, writes } = makePublicSandbox();
+  const { sandbox, nba2kPlayersDocs, nba2k27Docs, dbFixture } = makePublicSandbox();
   Object.assign(nba2kPlayersDocs, {
     'mj-96': { name: 'Michael Jordan', team: 'CHI', teamType: 'class', overall: 98, positions: ['SG'] },
     'mj-98': { name: 'Michael Jordan', team: 'CHI', teamType: 'class', overall: 97, positions: ['SG'] },
@@ -416,7 +369,7 @@ async function saveManualEdit(view, container, slug, { name = '', overall = '', 
     assertEqual(row96.variantLabel, '1996');
   });
   await check('11. the public page performs ZERO writes of any kind, even with override/variant fields present', () => {
-    assertEqual(writes.length, 0);
+    assertEqual(dbFixture.rpcCalls.length, 0);
   });
   await check('curated 2K27 position in the modal path is still nba2k27_pool.position, never nba2k_players.positions', () => {
     const row = view._buildRows().find(r => r.slug === 'mj-96');
