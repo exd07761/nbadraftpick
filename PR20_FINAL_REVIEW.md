@@ -1,21 +1,21 @@
-# PR #20 — Final Read-Only Readiness Review
+# PR #20 — Final Readiness Review
 
 **Repository:** `exd07761/nbadraftpick`
 **PR:** [#20](https://github.com/exd07761/nbadraftpick/pull/20)
 **Issue:** [#23](https://github.com/exd07761/nbadraftpick/issues/23)
 **Branch reviewed:** `migration/finish-supabase-runtime`
-**Code head reviewed:** `f379381965a7dc5b8a33096092b13067995da230` (application-code review baseline)
-**Documentation follow-up:** published after the code review; no executable application code changed.
+**Published PR head before this review change:** `87a0c1177edc70136e9b41358cf877c5120162e1`
+**Review change:** dynamic Blue Pool Phase 2 allowance with four regression scenarios.
 **Base:** `main` at `e9163b10201b8e2103c1bcdfae2017a1e4c1f4d8`
 **Review mode:** static repository review plus read-only production catalog inspection. No application data was queried.
 
 ## A. Executive verdict
 
-# READY FOR FINAL REVIEW
+# NOT READY FOR MERGE
 
 The core browser runtime is wired to Supabase and retains Firebase Auth as the identity provider. Static inspection and current catalog evidence support the intended server-side commissioner checks and CAS save path. No browser Firestore data adapter or runtime Firestore call remains. B1’s backup/restore guide correction is present on this branch, and B2 has now been verified against the non-production `draftp-dev` project with a signed-in Firebase identity and a successful self-role read.
 
-The 42 listed suites were independently executed for this evidence consolidation: 42 PASS, 0 FAIL, 0 BLOCKED. Exact commands, outputs, exit codes, durations, and emitted counts are retained in [PR20_TEST_VERIFICATION.md](PR20_TEST_VERIFICATION.md) and [PR20_TEST_VERIFICATION.json](PR20_TEST_VERIFICATION.json). Earlier 11-suite individual reports and 31-suite aggregate reports remain historical and distinct from this run. B2 remains verified only for a development self-role read; no commissioner write RPC was tested. M1 remains an owner-accepted public-read decision for non-financial fields, not an independent audit of production row contents. Migration provenance remains explicitly unresolved and separate.
+The prior published PR head has a successful GitHub Actions run (#8) executing all 52 suites. In addition, all 52 commands were independently executed sequentially against the review working tree: 52 PASS, 0 FAIL, 0 BLOCKED. The Blue Pool change enforces at most 3 Blue players in Phase 1 and a Phase 2 allowance of `5 - Phase 1 Blue picks`; regression coverage verifies 0→5, 1→4, 2→3, and 3→2. Run #8 predates this change; the GitHub Actions result for the commit containing this review change is the relevant branch verification. The 42-suite verification artifacts remain historical evidence. B2 remains verified only for a development self-role read; no commissioner write RPC was tested. M1 remains an owner-accepted public-read decision for non-financial fields, not an independent audit of production row contents. Migration provenance remains explicitly unresolved and separate.
 
 ## B. Findings
 
@@ -53,18 +53,19 @@ _No other high-severity application-code finding was established by the read-onl
 - **Assessment:** The SELECT policy and full-JSON response mean the canonical payload is publicly readable. This is an accepted design decision for the stated non-financial fields, not an unresolved merge blocker. This owner confirmation is a product decision, not an independently verified privacy audit of production row contents; those contents were not inspected.
 - **Recommended action:** No merge action is required for M1 under the owner-confirmed decision. Any future field-level privacy review would be separate and must not infer production row contents from this assessment.
 
-#### M2. Current PR description was stale relative to the branch test report — resolved
+#### M2. Current PR description was stale relative to the branch test report — updated with verification and patch status
 
 - **Location:** GitHub PR #20 description (PR metadata; no repository line number).
-- **Evidence:** The prior PR body said 49 files failed and that the legacy suites were not being ported. The current PR description reports 42 independently executed suites (42 PASS, 0 FAIL, 0 BLOCKED), keeps earlier historical evidence distinct, links the published verification artifacts, retains the development-only Third-Party Auth qualification, and preserves the migration provenance gap.
-- **Status:** Resolved by updating the PR #20 description. No CI-green claim is made.
+- **Evidence:** The PR description reports the prior published GitHub Actions run (#8) as 52 suites successful on head `87a0c1177edc70136e9b41358cf877c5120162e1` and separately identifies the 52-suite local run and this Blue Pool change. Historical 42-suite evidence is clearly labeled.
+- **Status:** Updated. A successful GitHub Actions run on the commit containing this change remains the required branch verification.
 
-#### M3. Independent 42-suite verification completed
+#### M3. 52-suite verification completed locally; published Actions run succeeded on prior head
 
-- **Evidence:** All 42 inventory commands were independently run as separate, sequential Node processes: 42 PASS, 0 FAIL, 0 BLOCKED. Exact commands, full stdout/stderr, exit codes, durations, and emitted counts are retained in [PR20_TEST_VERIFICATION.json](PR20_TEST_VERIFICATION.json), with a summary in [PR20_TEST_VERIFICATION.md](PR20_TEST_VERIFICATION.md). Both artifacts are committed and published on the PR branch.
-- **Historical distinction:** `TEST_FAILURE_CLASSIFICATION.md` preserves earlier evidence: 11 suites had individual reports and 31 had aggregate-only reports. Those historical reports are not the source for the current statuses.
-- **Limitations:** These are mocked/in-memory feature and adapter tests, not live database or browser security verification. No GitHub CI-green claim is made.
-- **Status:** The independent 42-suite verification requirement is complete.
+- **Local evidence:** All 52 workflow commands were independently invoked as separate sequential Node processes on the local working tree: 52 PASS, 0 FAIL, 0 BLOCKED. The current run is summarized in [PR20_TEST_VERIFICATION.md](PR20_TEST_VERIFICATION.md); [PR20_TEST_VERIFICATION.json](PR20_TEST_VERIFICATION.json) records the earlier historical 42-suite run and is not evidence for the current 52-suite execution.
+- **Published CI evidence:** GitHub Actions run [#8](https://github.com/exd07761/nbadraftpick/actions/runs/49061942798) completed successfully on published head `87a0c1177edc70136e9b41358cf877c5120162e1`; its completed job includes “Run all 52 test suites sequentially.” This head predates the local Blue Pool change.
+- **Historical distinction:** Earlier evidence (11 individual reports and 31 aggregate-only reports) remains historical and separate from both current local results and the published Actions run.
+- **Limitations:** These are mocked/in-memory feature and adapter tests, not live database or browser security verification. Run #8 covers the prior head; the Actions result for the commit containing this change must be checked separately.
+- **Status:** Local verification is complete; branch verification is tied to Actions for the commit containing this change.
 
 ### Low severity
 
@@ -116,7 +117,7 @@ The whole canonical `league_state/main` JSON document is readable by anonymous c
 
 ### 1. Independent execution for this evidence consolidation
 
-All 42 inventory commands were run as separate, sequential Node processes: 42 PASS, 0 FAIL, 0 BLOCKED. The exact commands, complete stdout/stderr, exit codes, durations, and emitted counts are recorded in [PR20_TEST_VERIFICATION.json](PR20_TEST_VERIFICATION.json) and summarized in [PR20_TEST_VERIFICATION.md](PR20_TEST_VERIFICATION.md); both files are published on the PR branch. No production write RPC or application save was issued.
+All 52 workflow commands were run as separate sequential Node processes on the local working tree: 52 PASS, 0 FAIL, 0 BLOCKED. Exact commands, statuses, and exit codes are summarized in [PR20_TEST_VERIFICATION.md](PR20_TEST_VERIFICATION.md). The JSON artifact preserves the distinct historical 42-suite run, not this current run. GitHub Actions run #8 independently passed all 52 commands on the earlier published head. No production write RPC or application save was issued.
 
 ### 2. Historical results reported by previous Codex work / branch documentation
 
@@ -155,7 +156,7 @@ The task owner supplied Dashboard screenshot verification and a live non-product
 
 ### 4. Checks unavailable or not performed
 
-- No GitHub PR CI-green status is claimed; the local independent test execution does not establish that CI is green.
+- GitHub Actions run #8 is green for the prior published 87a0 head; it does not cover this review change.
 - No production browser sign-in or production Third-Party Auth test was performed. The B2 smoke test used the development project only.
 - No real Supabase RPC write was performed; this would cross the review’s production-write boundary.
 - No commissioner write-RPC authorization path was exercised by the B2 read-only smoke test.
@@ -173,9 +174,10 @@ No migration SQL file is changed by the PR diff. The currently deployed catalog 
 
 ## G. Merge recommendation
 
-The 42-suite independent verification is complete and M3 is resolved. The application diff is **READY FOR FINAL REVIEW** based on this evidence. The review and verification artifacts are published on the PR branch. No CI-green claim is made. Remaining pre-merge condition is:
+The local 52-suite independent verification and the prior published-head GitHub Actions run are both successful, but they cover different code states. Do not merge until GitHub Actions passes on the commit containing this Blue Pool change. Remaining pre-merge conditions are:
 
-1. Confirm any GitHub-required checks and approvals in PR #20; this review does not claim CI is green or verify repository branch-protection requirements.
+1. Require a successful 52-suite GitHub Actions run for the PR head containing the reviewed Blue Pool implementation and regression tests.
+2. Confirm all GitHub-required checks and approvals in PR #20; run #8 does not establish branch-protection requirements for a newer head.
 
 No additional application or migration change is identified as a pre-merge requirement by this review. Migration provenance remains unresolved and separate: this application diff contains no migration SQL change and requires no production migration to merge, but replay, reset, repair, or reconciliation is not authorized here. B2 verifies only the development self-role path; commissioner write-RPC authorization was not exercised. M1 remains an owner-accepted design decision, not a production-row privacy audit.
 

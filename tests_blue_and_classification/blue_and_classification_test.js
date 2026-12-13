@@ -1,8 +1,8 @@
 'use strict';
 /**
  * Verifies:
- *  - The new phased Blue Pool draft rule (max 3 Blue in own picks 1-5,
- *    max 2 ADDITIONAL Blue in own picks 6-10, 5 total max) in
+ *  - The phased Blue Pool draft rule (max 3 Blue in own picks 1-5,
+ *    then a dynamic Phase 2 allowance up to 5 total) in
  *    AdminActions.makeDraftPick.
  *  - Complete removal of the old 10th-pick Blue rule/fee (Rule D).
  *  - Blue+Joker interaction: a Blue Joker counts as one Blue; a Green
@@ -142,35 +142,45 @@ test('2/3. Maximum 3 Blue during picks 1-5; a 4th Blue in picks 1-5 is rejected'
   assert.strictEqual(r.participantId, 'p1');
 });
 
-test('4/5. Picks 6-10: up to 2 additional Blue allowed (1st of phase 2)', () => {
-  const { seasons, players } = freshSeasonFixture();
-  ['b0', 'b1', 'b2'].forEach((id, i) => { players[id] = player(id, { position: ['PG', 'SG', 'SF'][i], overall: 85, pool: 'blue' }); });
-  players.g0 = player('g0', { position: 'PF', overall: 80, pool: 'green' });
-  players.g1 = player('g1', { position: 'C', overall: 80, pool: 'green' });
-  players.b3 = player('b3', { position: 'PG', overall: 85, pool: 'blue' });
-  // p1's first 5 own picks: 3 Blue + 2 Green (phase 1 complete, mandatory five done).
-  seasons.s1.playerDraftPicks = seedForP1Turn(players, ['b0', 'b1', 'b2', 'g0', 'g1']);
-  const { AdminActions } = makeSandbox(seasons, players);
-  const r = AdminActions.makeDraftPick('s1', 'b3'); // p1's 6th own pick, 4th total Blue — 1st of phase 2
-  assert.strictEqual(r.participantId, 'p1');
-});
+function assertPhase2BlueAllowance(phase1BlueCount, expectedAllowance) {
+  const positions = ['PG', 'SG', 'SF', 'PF', 'C'];
+  const phase2Positions = positions.slice(phase1BlueCount).concat(positions.slice(0, phase1BlueCount));
+  function attemptPhase2Pick(priorPhase2Count) {
+    const { seasons, players } = freshSeasonFixture();
+    const phase1Ids = positions.map((position, index) => {
+      const id = `phase1_${phase1BlueCount}_${index}`;
+      players[id] = player(id, { position, overall: 80, pool: index < phase1BlueCount ? 'blue' : 'green' });
+      return id;
+    });
+    const priorPhase2Ids = Array.from({ length: priorPhase2Count }, (_, index) => {
+      const id = `phase2_${phase1BlueCount}_${index}`;
+      players[id] = player(id, { position: phase2Positions[index], overall: 80, pool: 'blue' });
+      return id;
+    });
+    const candidateId = `phase2_candidate_${phase1BlueCount}_${priorPhase2Count}`;
+    players[candidateId] = player(candidateId, {
+      position: phase2Positions[priorPhase2Count], overall: 80, pool: 'blue',
+    });
+    seasons.s1.playerDraftPicks = seedForP1Turn(players, [...phase1Ids, ...priorPhase2Ids]);
+    const { AdminActions } = makeSandbox(seasons, players);
+    return AdminActions.makeDraftPick('s1', candidateId);
+  }
 
-test('6. A 6th total Blue (3rd of phase 2) is rejected', () => {
-  const { seasons, players } = freshSeasonFixture();
-  ['b0', 'b1', 'b2'].forEach((id, i) => { players[id] = player(id, { position: ['PG', 'SG', 'SF'][i], overall: 85, pool: 'blue' }); });
-  players.g0 = player('g0', { position: 'PF', overall: 80, pool: 'green' });
-  players.g1 = player('g1', { position: 'C', overall: 80, pool: 'green' });
-  players.b3 = player('b3', { position: 'PG', overall: 85, pool: 'blue' });
-  players.b4 = player('b4', { position: 'SG', overall: 85, pool: 'blue' });
-  players.b5 = player('b5', { position: 'SF', overall: 85, pool: 'blue' });
-  // p1's first 7 own picks: 3 Blue + 2 Green (phase 1) + 2 more Blue (phase 2, at its cap).
-  seasons.s1.playerDraftPicks = seedForP1Turn(players, ['b0', 'b1', 'b2', 'g0', 'g1', 'b3', 'b4']);
-  const { AdminActions } = makeSandbox(seasons, players);
-  assert.throws(
-    () => AdminActions.makeDraftPick('s1', 'b5'), // p1's 8th own pick — 3rd phase-2 Blue attempt
-    /already has 2 additional Blue players in picks 6-10/
-  );
-});
+  for (let priorPhase2Count = 0; priorPhase2Count < expectedAllowance; priorPhase2Count++) {
+    assert.strictEqual(attemptPhase2Pick(priorPhase2Count).participantId, 'p1');
+  }
+  if (expectedAllowance < 5) {
+    assert.throws(
+      () => attemptPhase2Pick(expectedAllowance),
+      /used their Phase 2 Blue allowance/
+    );
+  }
+}
+
+test('4. Zero Phase 1 Blue picks allow up to 5 in Phase 2', () => assertPhase2BlueAllowance(0, 5));
+test('5. One Phase 1 Blue pick allows up to 4 in Phase 2', () => assertPhase2BlueAllowance(1, 4));
+test('6. Two Phase 1 Blue picks allow up to 3 in Phase 2', () => assertPhase2BlueAllowance(2, 3));
+test('7. Three Phase 1 Blue picks allow up to 2 in Phase 2', () => assertPhase2BlueAllowance(3, 2));
 
 test('7. Exactly 5 total Blue is accepted', () => {
   const { seasons, players } = freshSeasonFixture();
@@ -253,7 +263,8 @@ test('Old Rule D constants and executable logic are gone from the source', () =>
   assert(!/const TENTH_PICK_BLUE_FEE/.test(src), 'the TENTH_PICK_BLUE_FEE constant must be fully removed');
   assert(!/tenthPickBlueFeeCharged = true/.test(src), 'the old fee-charging code path must be gone');
   assert(/MAX_BLUE_DRAFT_PHASE1\s*=\s*3/.test(src), 'expected the new phase-1 Blue cap constant');
-  assert(/MAX_BLUE_DRAFT_PHASE2_ADDITIONAL\s*=\s*2/.test(src), 'expected the new phase-2 additional-Blue cap constant');
+  assert(/MAX_BLUE_DRAFT_TOTAL\s*=\s*5/.test(src), 'expected the combined Blue cap constant');
+  assert(!/MAX_BLUE_DRAFT_PHASE2_ADDITIONAL/.test(src), 'the old fixed Phase 2 cap must be removed');
 });
 
 // ═══════════════════════════════════════════════════════════════════════

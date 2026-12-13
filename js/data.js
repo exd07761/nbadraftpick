@@ -383,7 +383,7 @@ const MAX_BLUE_PLAYERS = 6;
 const MAX_FIRST_THREE_BLUE_TOTAL = 380;
 const MAX_FOURTH_BLUE_RATING = 99;
 const MAX_BLUE_DRAFT_PHASE1 = 3; // own picks 1-5: max Blue players
-const MAX_BLUE_DRAFT_PHASE2_ADDITIONAL = 2; // own picks 6-10: max ADDITIONAL Blue players (5 total max)
+const MAX_BLUE_DRAFT_TOTAL = 5; // own picks 1-10 combined: maximum Blue players
 const MAX_PLAYERS_PER_POSITION = 2;
 const MAX_ROSTER_SIZE = 10; // 5 core positions x 2 max — enforced at draft time too, not just Phase 5 transactions
 const POOL_TRADE_FEE = { green: 100, blue: 100 };
@@ -4280,12 +4280,9 @@ const AdminActions = {
     // Replaces the old single "10th-pick Blue" restriction entirely — no
     // OVR cap on a specific pick, no fee, no "Rule D" special case anymore.
     // Phase 1 (this participant's own picks 1-5): at most
-    // MAX_BLUE_DRAFT_PHASE1 (3) Blue players. Phase 2 (own picks 6-10): at
-    // most MAX_BLUE_DRAFT_PHASE2_ADDITIONAL (2) MORE Blue players — a flat
-    // per-phase cap, not "5 minus however many Blue they had in phase 1".
-    // 3 + 2 = 5 Blue is therefore the highest a participant can ever reach,
-    // as a consequence of the two independent phase caps, not a separate
-    // "5 total" check of its own. A Joker Pick counts toward whichever
+    // MAX_BLUE_DRAFT_PHASE1 (3) Blue players. Phase 2 (own picks 6-10)
+    // dynamically allows the remaining amount up to MAX_BLUE_DRAFT_TOTAL
+    // (5 total): 5 minus the number of Blue-like players in Phase 1. A Joker Pick counts toward whichever
     // phase it falls in exactly like a normal pick of the same pool — pool
     // (Green/Blue) and Joker status are unrelated player attributes, so
     // there is no special Blue+Joker interaction here.
@@ -4293,19 +4290,28 @@ const AdminActions = {
     // this cap too — see isBlueLike().
     if (isBlueLike(player)) {
       const inPhase1 = ownPickNumber <= 5;
-      const priorBlueInThisPhase = ownPicks.filter((p, idx) => {
-        const isPhase1Pick = idx < 5;
-        if (isPhase1Pick !== inPhase1) return false;
+      const priorBlueInPhase1 = ownPicks.slice(0, 5).filter((p) => {
         const priorPlayer = data.players[p.playerId];
         return priorPlayer && isBlueLike(priorPlayer);
       }).length;
-      const phaseMax = inPhase1 ? MAX_BLUE_DRAFT_PHASE1 : MAX_BLUE_DRAFT_PHASE2_ADDITIONAL;
-      if (priorBlueInThisPhase >= phaseMax) {
-        throw new Error(
-          inPhase1
-            ? `This participant already has ${MAX_BLUE_DRAFT_PHASE1} Blue players in their first 5 picks (max ${MAX_BLUE_DRAFT_PHASE1}).`
-            : `This participant already has ${MAX_BLUE_DRAFT_PHASE2_ADDITIONAL} additional Blue players in picks 6-10 (max ${MAX_BLUE_DRAFT_PHASE2_ADDITIONAL} beyond their first 5 picks).`
-        );
+      if (inPhase1) {
+        if (priorBlueInPhase1 >= MAX_BLUE_DRAFT_PHASE1) {
+          throw new Error(
+            `This participant already has ${MAX_BLUE_DRAFT_PHASE1} Blue players in their first 5 picks (max ${MAX_BLUE_DRAFT_PHASE1}).`
+          );
+        }
+      } else {
+        const priorBlueInPhase2 = ownPicks.slice(5).filter((p) => {
+          const priorPlayer = data.players[p.playerId];
+          return priorPlayer && isBlueLike(priorPlayer);
+        }).length;
+        const phase2Allowance = Math.max(0, MAX_BLUE_DRAFT_TOTAL - priorBlueInPhase1);
+        if (priorBlueInPhase2 >= phase2Allowance) {
+          throw new Error(
+            `This participant used their Phase 2 Blue allowance: ${priorBlueInPhase1} Blue in picks 1-5 and ` +
+            `${priorBlueInPhase2} additional Blue in picks 6-10 (max ${phase2Allowance}; ${MAX_BLUE_DRAFT_TOTAL} total).`
+          );
+        }
       }
     }
 
