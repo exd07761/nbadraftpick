@@ -1,5 +1,7 @@
 'use strict';
 
+(async () => {
+
 // End-to-end render/event checks for free-agent and owned-player replacement.
 // Run with: node tests_manual_roster_modal/manual_roster_modal_test.js
 const assert = require('node:assert/strict');
@@ -113,7 +115,10 @@ view._manualAddPool = 'green';
 assert.match(markup(), /data-manual-action="modalConfirmReplace"(?![^>]*disabled)/,
   'selection remains confirmable after search and pool re-renders');
 click('modalConfirmReplace');
-assert.deepEqual(replaceCalls[0], ['season-id', 'destination-id', 'outgoing-player-id', freeAgent.id]);
+assert.equal(replaceCalls.length, 0, 'selecting a replacement only stages a preview; it does not write');
+assert.equal(view._manualProposal.incomingPlayerId, freeAgent.id);
+assert.equal(view._manualProposal.kind, 'replace');
+view._manualProposal = null; // model cancelling the review workspace
 
 // Owned path: player appears despite the available-player API excluding them.
 view._manualAddPool = 'blue';
@@ -131,18 +136,17 @@ assert.match(latestMarkup, /currently owned by <strong>Xtian<\/strong>[\s\S]*<st
   'confirmation names the actual owner and destination');
 assert.match(latestMarkup, /data-manual-action="confirmReplaceTransfer">Transfer &amp; Sign/);
 click('cancelReplaceTransfer');
-assert.equal(replaceCalls.length, 1, 'cancelling transfer does not call a roster write');
+assert.equal(replaceCalls.length, 0, 'cancelling transfer does not call a roster write');
 assert.equal(view._manualTransferOwner, null);
 
-// Confirming transfer invokes the same replacement API with an owner check.
+// Confirming the transfer warning stages the same replacement with an owner check.
 view._manualSelectedPlayer = ownedPlayer.id;
 view._mountReplaceModal('season-id');
 click('modalConfirmReplace');
 click('confirmReplaceTransfer');
-assert.deepEqual(replaceCalls[1].slice(0, 4), [
-  'season-id', 'destination-id', 'outgoing-player-id', ownedPlayer.id,
-]);
-assert.equal(replaceCalls[1][4].transferOwnerId, 'current-owner-id');
+assert.equal(replaceCalls.length, 0, 'transfer confirmation remains a no-write review step');
+assert.equal(view._manualProposal.kind, 'replace');
+assert.equal(view._manualProposal.transferOwnerId, 'current-owner-id');
 assert.doesNotMatch(dataSource.slice(dataSource.indexOf('manualReplacePlayerOnRoster(seasonId'), dataSource.indexOf('// ── Player Database', dataSource.indexOf('manualReplacePlayerOnRoster(seasonId'))),
   /ratingCap|validateMinimumRating|validateBlueComposition/,
   'manual replacement leaves compliance checks to the dedicated Validate Rosters action');
@@ -163,7 +167,7 @@ const dataContext = {
 };
 vm.createContext(dataContext);
 dataContext.SupabaseSync = createSupabaseSyncFixture();
-vm.runInContext(`${dataSource}\nthis.LeagueData = LeagueData; this.AdminActions = AdminActions; this.SupabaseSync = SupabaseSync; this.getDefaultData = getDefaultData;`, dataContext);
+vm.runInContext(`${dataSource}\nthis.LeagueData = LeagueData; this.AdminActions = AdminActions; this.SupabaseSync = SupabaseSync; this.getDefaultData = getDefaultData; this.nextManualRosterDisplayPickNumber = nextManualRosterDisplayPickNumber;`, dataContext);
 let dataCache = dataContext.getDefaultData();
 dataContext.SupabaseSync.getCache = () => dataCache;
 dataContext.SupabaseSync.save = data => { dataCache = data; };
@@ -417,6 +421,9 @@ dom.window.document.removeEventListener = (type, listener, options) => {
 };
 const domReplaceCalls = [];
 const domSignCalls = [];
+const domRemoveCalls = [];
+const domToasts = [];
+const domSyncWait = { calls: 0, rejectAt: null, confirmedDestinationRoster: null };
 const addTransferCandidate = { id: actualAddOwned.id, name: actualAddOwned.name, team: 'Phoenix Suns', position: 'SF', pool: 'green', overall: 82, seasonId: 'season-scope' };
 players.push(addTransferCandidate, ownedScopedGreenPlayer, ownedForeignGreenPlayer, ownedWrongPoolPlayer);
 ownerSummary.rosterEntries.push(
@@ -426,6 +433,14 @@ ownerSummary.rosterEntries.push(
   { player: ownedWrongPoolPlayer, source: 'draft', draftSlot: 6 },
 );
 const domContext = {
+  ActiveSync: { async waitForPendingSave() {
+    domSyncWait.calls++;
+    if (domSyncWait.calls === domSyncWait.rejectAt) {
+      destinationSummary.rosterEntries = JSON.parse(JSON.stringify(domSyncWait.confirmedDestinationRoster));
+      throw new Error('The cloud save could not be confirmed. Reload before editing again.');
+    }
+  } },
+  nextManualRosterDisplayPickNumber: dataContext.nextManualRosterDisplayPickNumber,
   document: dom.window.document,
   window: dom.window,
   AdminApp: { renderView() {
@@ -436,6 +451,7 @@ const domContext = {
   AuthBoundary: { requireAuth() {} },
   AdminActions: {
     manualReplacePlayerOnRoster(...args) { domReplaceCalls.push(args); },
+    manualRemovePlayerFromRoster(...args) { domRemoveCalls.push(args); },
     manualSignPlayerToRoster(...args) {
       domSignCalls.push(args);
       if (args[2] === actualAddOwned.id) {
@@ -443,10 +459,13 @@ const domContext = {
           actualSeason.id, args[1] === 'destination-id' ? actualDestination.id : args[1],
           args[2], args[3], args[4], args[5] === 'current-owner-id' ? actualOwner.id : args[5]
         );
+      } else if (args[2] === freeAgent.id) {
+        destinationSummary.rosterEntries.push({ playerId: freeAgent.id, source: 'signed', draftSlot: null,
+          displayPickNumber: 1, player: freeAgent, effectivePosition: freeAgent.position });
       }
     },
   },
-  showToast() {},
+  showToast(message, type) { domToasts.push({ message, type }); },
   escapeHtml(value) { return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]); },
   poolLabel(value) { return ({ green: 'Green', blue: 'Blue', white: 'White' })[value] || '—'; },
   classificationBadge(value) { return value || '—'; },
@@ -602,6 +621,7 @@ addOverlay = dom.window.document.getElementById('manualReplacePlayerOverlay');
 assert.equal(domSignCalls.length, 0, 'closing the confirmation performs no roster write');
 assert.match(addOverlay.querySelector('[role="alert"]').textContent, /Add Transfer Actual[\s\S]*Xtian[\s\S]*Destination Team/);
 addOverlay.querySelector('[data-manual-action="confirmReplaceTransfer"]').click();
+await domView._commitManualProposal({ id: 'season-id' });
 assert.deepEqual(domSignCalls[0], [
   'season-id', 'destination-id', actualAddOwned.id, true, null, 'current-owner-id',
 ], 'ordinary Add Player transfer invokes manualSignPlayerToRoster with the expected owner and no draft slot');
@@ -642,8 +662,9 @@ liveOverlay.querySelector('[data-manual-action="modalConfirmReplace"]').click();
 liveOverlay = dom.window.document.getElementById('manualReplacePlayerOverlay');
 assert.match(liveOverlay.querySelector('[role="alert"]').textContent, /Xtian[\s\S]*Destination Team/);
 liveOverlay.querySelector('[data-manual-action="confirmReplaceTransfer"]').click();
-assert.equal(domReplaceCalls[0][3], ownedPlayer.id, 'confirmation passes the actual selected ID to replacement validation');
-assert.equal(domReplaceCalls[0][4].transferOwnerId, 'current-owner-id');
+assert.equal(domReplaceCalls.length, 0, 'transfer review does not write before preview confirmation');
+assert.equal(domView._manualProposal.incomingPlayerId, ownedPlayer.id);
+assert.equal(domView._manualProposal.transferOwnerId, 'current-owner-id');
 
 // Filling an empty pick opens the same body-mounted modal, not the inline
 // Fill Draft Slot picker; its sign and transfer actions carry the exact slot.
@@ -654,7 +675,7 @@ const slotSummary = {
     { source: 'empty', playerId: null, draftSlot: 8, player: null },
     { source: 'empty', playerId: null, draftSlot: 9, player: null },
   ],
-  totalRating: 0, ratingCap: 50, remaining: 50, isOverCap: false,
+  totalRating: 0, ratingCap: 875, remaining: 875, isOverCap: false,
 };
 domView._manualEditUnlocked = true;
 domView._manualAddTarget = 'destination-id';
@@ -674,8 +695,9 @@ assert.match(slotOverlay.querySelector('[role="dialog"]').textContent, /Fill Dra
 slotOverlay.querySelector('[data-player-id="free-agent-actual-id"] strong').click();
 slotOverlay = dom.window.document.getElementById('manualReplacePlayerOverlay');
 slotOverlay.querySelector('[data-manual-action="modalConfirmSign"]').click();
-assert.deepEqual(domSignCalls[1].slice(0, 5), ['season-id', 'destination-id', freeAgent.id, false, 8],
-  'unowned slot signing carries the player ID and exact draft slot');
+assert.equal(domSignCalls.length, 1, 'slot preview has not written before explicit confirmation');
+assert.equal(domView._manualProposal.incomingPlayerId, freeAgent.id);
+assert.equal(domView._manualProposal.targetDraftSlot, 8);
 
 domView._manualAddTarget = 'destination-id';
 domView._manualReplaceOutgoing = null;
@@ -697,9 +719,9 @@ slotOverlay = dom.window.document.getElementById('manualReplacePlayerOverlay');
 slotOverlay.querySelector('[data-manual-action="modalConfirmSign"]').click();
 slotOverlay = dom.window.document.getElementById('manualReplacePlayerOverlay');
 slotOverlay.querySelector('[data-manual-action="confirmReplaceTransfer"]').click();
-assert.deepEqual(domSignCalls[2].slice(0, 6), [
-  'season-id', 'destination-id', ownedPlayer.id, true, 9, 'current-owner-id',
-], 'owned slot transfer carries confirmed owner and exact target slot');
+assert.equal(domSignCalls.length, 1, 'transfer preview remains write-free');
+assert.equal(domView._manualProposal.targetDraftSlot, 9);
+assert.equal(domView._manualProposal.transferOwnerId, 'current-owner-id');
 
 // The row action is available only while edit mode is active, and actions are
 // bound to the exact roster player/participant represented by that row.
@@ -734,5 +756,172 @@ domView._manualEditUnlocked = false;
 assert.doesNotMatch(domView._renderRosterCard(rowSummary, 875, 'BOS', 'season-id'), /data-manual-action="openRosterEntry"/,
   'player rows are not interactive when manual edit mode is inactive');
 
+// Preview state is read-only, cap checked, and invalidated when roster inputs change.
+domContext.LeagueData.getSeason = () => ({ id: 'season-id', ratingCap: 50 });
+const capProposal = { kind: 'add', seasonId: 'season-id', participantId: 'destination-id', incomingPlayerId: freeAgent.id };
+const capPreview = domView._manualProjection(capProposal);
+assert.ok(capPreview.some(team => team.afterTotal > team.cap), 'preview exposes a proposal above the active roster cap');
+assert.equal(domSignCalls.length, 1, 'building an over-cap preview performs no write');
+domView._stageManualProposal(capProposal);
+const capturedFingerprint = domView._manualProposal.fingerprint;
+await domView._commitManualProposal({ id: 'season-id' });
+assert.equal(domSignCalls.length, 1, 'over-cap confirmation is rejected without calling a write API');
+domContext.LeagueData.getSeason = () => ({ id: 'season-id', ratingCap: 875 });
+assert.notEqual(capturedFingerprint, domView._manualRosterFingerprint('season-id'), 'changing cap or roster invalidates a staged preview');
+await domView._commitManualProposal({ id: 'season-id' });
+assert.equal(domSignCalls.length, 1, 'stale preview detection performs no write');
+domView._manualProposal = null; // cancel preview
+assert.equal(domSignCalls.length, 1, 'cancelling a preview performs no write');
+
+// Projection reuses the production display-number helper and shows ACE/Joker
+// privilege markers with the same precedence as the roster card.
+const displayFixturePlayer = { id: 'display-fixture-id', name: 'Display Fixture', position: 'SG', pool: 'green', overall: 80 };
+players.push(displayFixturePlayer);
+destinationSummary.rosterEntries.push({ playerId: displayFixturePlayer.id, source: 'signed', draftSlot: null,
+  displayPickNumber: 2, player: displayFixturePlayer, effectivePosition: 'SG' });
+const displayProjection = domView._manualProjection({ kind: 'add', seasonId: 'season-id', participantId: 'destination-id', incomingPlayerId: freeAgent.id });
+assert.equal(displayProjection.find(team => team.participant.id === 'destination-id').after.find(entry => entry.playerId === freeAgent.id).displayPickNumber, 1,
+  'plain addition uses the same lowest-unused display number as the write API');
+const aceEntry = ownerSummary.rosterEntries.find(entry => entry.player?.id === ownedPlayer.id);
+aceEntry.displayPickNumber = 2;
+aceEntry.privilegeType = 'ace';
+aceEntry.effectivePosition = 'C';
+domView._stageManualProposal({ kind: 'remove', seasonId: 'season-id', participantId: 'current-owner-id', outgoingPlayerId: ownedPlayer.id });
+const acePreviewMarkup = domView._renderManualProposal({ id: 'season-id' });
+assert.match(acePreviewMarkup, /Pick #2 · <strong>ACE<\/strong> Owned Star · C/,
+  'preview shows the occupied display number, ACE marker, and effective position');
+aceEntry.privilegeType = 'joker';
+aceEntry.isJoker = true;
+aceEntry.jokerPosition = 'PG';
+aceEntry.effectivePosition = 'PG';
+domView._stageManualProposal({ kind: 'remove', seasonId: 'season-id', participantId: 'current-owner-id', outgoingPlayerId: ownedPlayer.id });
+const jokerPreviewMarkup = domView._renderManualProposal({ id: 'season-id' });
+assert.match(jokerPreviewMarkup, /<strong>JOKER<\/strong> Owned Star · PG/);
+assert.doesNotMatch(jokerPreviewMarkup, /<strong>ACE<\/strong>/, 'Joker marker takes precedence over Ace marker rules');
+domView._manualProposal = null;
+
+// Every participant snapshot is checked, including privilege and display metadata.
+const writeCountsBeforeStaleChecks = [domSignCalls.length, domReplaceCalls.length, domRemoveCalls.length];
+domView._stageManualProposal({ kind: 'remove', seasonId: 'season-id', participantId: 'current-owner-id', outgoingPlayerId: ownedPlayer.id });
+const staleByDisplayProposal = domView._manualProposal;
+aceEntry.displayPickNumber = 7;
+assert.notEqual(staleByDisplayProposal.fingerprint, domView._manualRosterFingerprint('season-id'));
+await domView._commitManualProposal({ id: 'season-id' });
+assert.equal(domRemoveCalls.length, 0, 'display number changes reject confirmation before the remove API');
+assert.match(domToasts.at(-1)?.message || '', /changed since preview|changed before confirmation/i);
+aceEntry.displayPickNumber = 2;
+domView._stageManualProposal({ kind: 'remove', seasonId: 'season-id', participantId: 'current-owner-id', outgoingPlayerId: ownedPlayer.id });
+const staleByPrivilegeProposal = domView._manualProposal;
+aceEntry.privilegeType = 'ace';
+aceEntry.isJoker = false;
+aceEntry.jokerPosition = undefined;
+aceEntry.effectivePosition = 'C';
+assert.notEqual(staleByPrivilegeProposal.fingerprint, domView._manualRosterFingerprint('season-id'));
+await domView._commitManualProposal({ id: 'season-id' });
+assert.equal(domRemoveCalls.length, 0, 'privilege metadata changes reject confirmation before the remove API');
+assert.notEqual(staleByPrivilegeProposal.fingerprint, domView._manualRosterFingerprint('season-id'));
+assert.deepEqual([domSignCalls.length, domReplaceCalls.length, domRemoveCalls.length], writeCountsBeforeStaleChecks,
+  'stale display and privilege proposals make no roster writes');
+aceEntry.privilegeType = 'ace';
+aceEntry.isJoker = false;
+aceEntry.jokerPosition = undefined;
+aceEntry.effectivePosition = 'C';
+domView._manualProposal = null;
+
+// A rejected persistence wait must reconcile the optimistic view and never
+// leave a success toast or pending proposal behind.
+const confirmedDestinationRoster = JSON.stringify(destinationSummary.rosterEntries);
+domSyncWait.confirmedDestinationRoster = JSON.parse(confirmedDestinationRoster);
+domSyncWait.rejectAt = domSyncWait.calls + 2; // allow the preflight wait; reject the post-write wait
+domToasts.length = 0;
+domView._stageManualProposal({ kind: 'add', seasonId: 'season-id', participantId: 'destination-id', incomingPlayerId: freeAgent.id });
+await domView._commitManualProposal({ id: 'season-id' });
+assert.equal(JSON.stringify(destinationSummary.rosterEntries), confirmedDestinationRoster,
+  'failed save reconciliation restores the confirmed visible roster');
+assert.equal(domView._manualProposal, null, 'failed confirmation leaves no stale preview or success state');
+assert.ok(domToasts.some(toast => toast.type === 'error' && /cloud save could not be confirmed/i.test(toast.message)),
+  'save failure is shown as an understandable error');
+assert.ok(!domToasts.some(toast => toast.type === 'success'), 'save failure never reports success');
+domSyncWait.rejectAt = null;
+
+// Player snapshots are season scoped and part of the staged proposal
+// fingerprint, even when an incoming free agent is not on any roster.
+for (const [field, changedValue] of [['overall', freeAgent.overall + 1], ['position', 'C']]) {
+  const originalValue = freeAgent[field];
+  const signCountBeforePlayerChange = domSignCalls.length;
+  domView._stageManualProposal({ kind: 'add', seasonId: 'season-id', participantId: 'destination-id', incomingPlayerId: freeAgent.id });
+  const stagedPlayerProposal = domView._manualProposal;
+  freeAgent[field] = changedValue;
+  assert.notEqual(stagedPlayerProposal.fingerprint, domView._manualRosterFingerprint('season-id', stagedPlayerProposal),
+    `incoming free-agent ${field} changes invalidate a staged preview`);
+  await domView._commitManualProposal({ id: 'season-id' });
+  assert.equal(domSignCalls.length, signCountBeforePlayerChange, `incoming free-agent ${field} change is rejected before signing`);
+  freeAgent[field] = originalValue;
+  domView._manualProposal = null;
+}
+
+domView._stageManualProposal({ kind: 'replace', seasonId: 'season-id', participantId: 'current-owner-id',
+  outgoingPlayerId: ownedPlayer.id, incomingPlayerId: freeAgent.id });
+const outgoingSnapshotProposal = domView._manualProposal;
+const originalOutgoingTeam = ownedPlayer.team;
+ownedPlayer.team = 'Changed Team';
+assert.notEqual(outgoingSnapshotProposal.fingerprint, domView._manualRosterFingerprint('season-id', outgoingSnapshotProposal),
+  'outgoing player changes invalidate a staged replacement preview');
+await domView._commitManualProposal({ id: 'season-id' });
+assert.equal(domReplaceCalls.length, 0, 'outgoing player changes are rejected before replacement');
+ownedPlayer.team = originalOutgoingTeam;
+domView._manualProposal = null;
+
+// The preview enforces the same ten active-player ceiling as the sign API.
+const priorDestinationEntries = destinationSummary.rosterEntries;
+const makeRosterEntries = activeCount => Array.from({ length: activeCount }, (_, i) => {
+  const player = { id: `capacity-${i}`, name: `Capacity ${i}`, overall: 70, position: 'SG' };
+  return { playerId: player.id, source: 'signed', player, displayPickNumber: i + 1 };
+});
+destinationSummary.rosterEntries = makeRosterEntries(10);
+domView._stageManualProposal({ kind: 'add', seasonId: 'season-id', participantId: 'destination-id', incomingPlayerId: freeAgent.id });
+let capacityMarkup = domView._renderManualProposal({ id: 'season-id' });
+assert.match(capacityMarkup, /Roster is full \(10 players\)\. Confirmation is blocked\./);
+assert.match(capacityMarkup, /data-manual-action="commitProposal" disabled/,
+  'adding to a full roster disables confirmation');
+const signCountBeforeFullAdd = domSignCalls.length;
+await domView._commitManualProposal({ id: 'season-id' });
+assert.equal(domSignCalls.length, signCountBeforeFullAdd, 'adding to a full roster is rejected before the write API');
+domView._manualProposal = null;
+
+destinationSummary.rosterEntries = [...makeRosterEntries(9), { source: 'empty', playerId: null, player: null, draftSlot: 10 }];
+const vacancyAdd = domView._manualProjection({ kind: 'add', seasonId: 'season-id', participantId: 'destination-id', incomingPlayerId: freeAgent.id });
+assert.ok(vacancyAdd && !vacancyAdd.rosterLimitExceeded, 'an addition that fills an available vacancy remains valid');
+const fillVacancy = domView._manualProjection({ kind: 'fill', seasonId: 'season-id', participantId: 'destination-id', incomingPlayerId: freeAgent.id, targetDraftSlot: 10 });
+assert.ok(fillVacancy && !fillVacancy.rosterLimitExceeded, 'filling the requested existing vacancy remains valid');
+destinationSummary.rosterEntries = makeRosterEntries(10);
+const replacementAtLimit = domView._manualProjection({ kind: 'replace', seasonId: 'season-id', participantId: 'destination-id',
+  outgoingPlayerId: destinationSummary.rosterEntries[0].playerId, incomingPlayerId: freeAgent.id });
+assert.ok(replacementAtLimit && !replacementAtLimit.rosterLimitExceeded, 'replacing an existing player at the limit remains valid');
+
+// A transfer counts against the destination's projected active count, while
+// an existing vacancy keeps the transfer within the limit.
+ownerSummary.rosterEntries = [{ playerId: ownedPlayer.id, source: 'draft', draftSlot: 2, player: ownedPlayer }];
+const fullTransfer = domView._manualProjection({ kind: 'add', seasonId: 'season-id', participantId: 'destination-id',
+  incomingPlayerId: ownedPlayer.id, transferOwnerId: 'current-owner-id' });
+assert.equal(fullTransfer.rosterLimitExceeded, true, 'transfer into a full destination is blocked');
+domView._stageManualProposal({ kind: 'add', seasonId: 'season-id', participantId: 'destination-id',
+  incomingPlayerId: ownedPlayer.id, transferOwnerId: 'current-owner-id' });
+capacityMarkup = domView._renderManualProposal({ id: 'season-id' });
+assert.match(capacityMarkup, /Roster is full \(10 players\)\. Confirmation is blocked\./,
+  'full destination transfer explains why confirmation is blocked');
+assert.match(capacityMarkup, /data-manual-action="commitProposal" disabled/,
+  'full destination transfer disables confirmation');
+domView._manualProposal = null;
+destinationSummary.rosterEntries = [...makeRosterEntries(9), { source: 'empty', playerId: null, player: null, draftSlot: 10 }];
+const vacancyTransfer = domView._manualProjection({ kind: 'add', seasonId: 'season-id', participantId: 'destination-id',
+  incomingPlayerId: ownedPlayer.id, transferOwnerId: 'current-owner-id' });
+assert.ok(vacancyTransfer && !vacancyTransfer.rosterLimitExceeded, 'transfer into a destination with a vacancy remains valid');
+ownerSummary.rosterEntries = [{ player: ownedPlayer, playerId: ownedPlayer.id, source: 'draft', draftSlot: 2 },
+  { player: ownedGreenPlayer, playerId: ownedGreenPlayer.id, source: 'signed', draftSlot: null }];
+destinationSummary.rosterEntries = priorDestinationEntries;
+domView._manualProposal = null;
+
 dom.window.close();
 console.log('Manual roster picker, cap override, slot fill/transfer, and draft-history regression checks passed.');
+})().catch(error => { console.error(error); process.exitCode = 1; });

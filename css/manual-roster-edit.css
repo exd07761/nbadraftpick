@@ -1,0 +1,42 @@
+/* Manual roster proposal and review UI. Every rule is scoped to the workspace. */
+.manual-roster-workspace {
+  margin: 1.25rem 0;
+  padding: 1rem;
+  border: 1px solid var(--nb-primary);
+  border-radius: var(--nb-r-lg);
+  background: var(--nb-surface);
+  box-shadow: var(--nb-surface-shadow);
+}
+
+.manual-roster-workspace .rsim-card-head { align-items: center; }
+.manual-roster-workspace .rsim-card-title { margin: 0; }
+.manual-roster-workspace .manual-roster-review-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+  gap: 0.85rem;
+}
+.manual-roster-workspace .manual-roster-review-team { min-width: 0; }
+.manual-roster-workspace .rsim-stats {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.5rem;
+  margin-bottom: 0.65rem;
+}
+.manual-roster-workspace .rsim-stat { padding: 0.6rem 0.35rem; }
+.manual-roster-workspace .rsim-stat-num { font-size: 1.45rem; }
+.manual-roster-workspace .rsim-budget { display: flex; flex-direction: column; gap: 0.25rem; }
+.manual-roster-workspace .manual-roster-preview-note { font-size: 0.72rem; font-weight: 500; color: var(--nb-text-muted); }
+.manual-roster-workspace .manual-roster-transfer-review { margin: 0 0 0.85rem; color: var(--nb-text); }
+.manual-roster-workspace .rsim-actions-bar { justify-content: flex-end; }
+.manual-roster-workspace .rsim-btn-danger { border-color: var(--nb-negative); color: var(--nb-negative); }
+.manual-roster-workspace .manual-roster-sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}
+
+@media (max-width: 640px) {
+  .manual-roster-workspace { margin-inline: -0.5rem; padding: 0.65rem; }
+  .manual-roster-workspace .rsim-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .manual-roster-workspace .rsim-stat:last-child { grid-column: 1 / -1; }
+  .manual-roster-workspace .rsim-stat-num { font-size: 1.2rem; }
+  .manual-roster-workspace .rsim-actions-bar .rsim-btn { flex: 1 1 auto; }
+}

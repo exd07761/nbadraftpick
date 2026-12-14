@@ -1,5 +1,7 @@
 'use strict';
 
+(async () => {
+
 // Regression for a legacy seeded All-Time player remaining transferable in
 // the current live-pool season after a swap. Uses only in-memory fixtures.
 const assert = require('node:assert/strict');
@@ -27,7 +29,7 @@ function buildScenario(targetDraftSlot = null) {
 dataContext.SupabaseSync = createSupabaseSyncFixture();
   vm.runInContext(dataSource, dataContext, { filename: 'data.js' });
   vm.runInContext(
-    'this.SupabaseSync = SupabaseSync; this.LeagueData = LeagueData; this.AdminActions = AdminActions; this.getDefaultData = getDefaultData;',
+    'this.SupabaseSync = SupabaseSync; this.LeagueData = LeagueData; this.AdminActions = AdminActions; this.getDefaultData = getDefaultData; this.nextManualRosterDisplayPickNumber = nextManualRosterDisplayPickNumber;',
     dataContext
   );
   let cache = dataContext.getDefaultData();
@@ -107,6 +109,8 @@ dataContext.SupabaseSync = createSupabaseSyncFixture();
     AuthBoundary: { requireAuth() {} },
     AdminApp: { renderView() {} },
     showToast() {},
+    ActiveSync: dataContext.SupabaseSync,
+    nextManualRosterDisplayPickNumber: dataContext.nextManualRosterDisplayPickNumber,
     escapeHtml(value) { return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]); },
     poolLabel(value) { return ({ blue: 'Blue', green: 'Green', white: 'White' })[value] || '—'; },
   };
@@ -125,7 +129,7 @@ uiContext.SupabaseSync = createSupabaseSyncFixture();
   return { dataContext, uiContext, season, maca, destination, legacyAlonzo, liveCha, historicalFreeRecord, targetDraftSlot, pickerRoot };
 }
 
-function exerciseTransfer(targetDraftSlot) {
+async function exerciseTransfer(targetDraftSlot) {
   const fixture = buildScenario(targetDraftSlot);
   const { dataContext, uiContext, season, maca, destination, legacyAlonzo, liveCha, historicalFreeRecord, pickerRoot } = fixture;
   const view = uiContext.AdminRosterView;
@@ -176,6 +180,15 @@ function exerciseTransfer(targetDraftSlot) {
     view._confirmManualTransferReplace(season.id);
   }
 
+  const staged = dataContext.SupabaseSync.getCache().seasons[season.id];
+  assert.equal(staged.currentRosters[maca.id].filter(e => e.playerId === legacyAlonzo.id).length, 1,
+    'confirming transfer details only stages a proposal; current ownership is unchanged');
+  assert.equal(staged.currentRosters[destination.id].filter(e => e.playerId === legacyAlonzo.id).length, 0,
+    'the destination remains unchanged until the roster preview is explicitly confirmed');
+  assert.equal(view._manualProposal?.transferOwnerId, maca.id);
+  assert.equal(view._manualProposal?.targetDraftSlot ?? null, targetDraftSlot);
+  await view._commitManualProposal({ id: season.id });
+
   const after = dataContext.SupabaseSync.getCache().seasons[season.id];
   const sourceRoster = after.currentRosters[maca.id];
   const destinationRoster = after.currentRosters[destination.id];
@@ -191,6 +204,7 @@ function exerciseTransfer(targetDraftSlot) {
     'transfer does not make the historical player available as a free agent');
 }
 
-exerciseTransfer(null); // Add Player
-exerciseTransfer(8);    // Fill Draft Slot
+await exerciseTransfer(null); // Add Player
+await exerciseTransfer(8);    // Fill Draft Slot
 console.log('Alonzo Mourning owned-player candidate and transfer regressions passed.');
+})().catch(error => { console.error(error); process.exitCode = 1; });

@@ -66,6 +66,7 @@ const AdminRosterView = {
   _manualSearch: '',          // search text inside the add/replace picker
   _manualSelectedPlayer: null,
   _manualTransferOwner: null,
+  _manualProposal: null,
 
   render(container) {
     const season = LeagueData.getCurrentSeason();
@@ -104,8 +105,8 @@ const AdminRosterView = {
         ${this._manualEditUnlocked ? `
         <div class="info-banner warn-banner">
           <strong>🔓 Manual Roster Override Active.</strong>
-          Manual corrections are not blocked by roster rules. Use <strong>✓ Validate Rosters</strong> to review
-          rating caps, position limits, minimum ratings, and pool composition after editing.
+          Manual edit proposals are previewed before saving and cannot exceed the season rating cap. Other roster composition rules remain commissioner overrides; use <strong>✓ Validate Rosters</strong> to review
+          position limits, minimum ratings, and pool composition after editing.
           Removed signed players return to the available pool when no draft history or active roster assignment reserves them.
           Player ownership and basic data-integrity checks (no duplicate assignment, no invalid player records)
           remain enforced. Use <strong>✓ Validate Rosters</strong> above to review the final state when you're done.
@@ -163,6 +164,8 @@ const AdminRosterView = {
             : `<div class="roster-cards">${summary.map(s => this._renderRosterCard(s, cap, assignments[s.participant.id], season.id)).join('')}</div>`
           }
         </div>
+
+        ${this._manualEditUnlocked && this._manualProposal ? this._renderManualProposal(season) : ''}
 
       </div>`;
 
@@ -690,6 +693,7 @@ const AdminRosterView = {
       this._manualEditUnlocked = false;
       this._manualAddTarget = null;
       this._manualReplaceOutgoing = null;
+      this._manualProposal = null;
       this._manualFillSlot = null;
       this._manualJokerFor = null;
       this._manualSearch = '';
@@ -707,8 +711,11 @@ const AdminRosterView = {
   // each write keeps this in sync with roster.js's existing pattern
   // everywhere else in this file (setRatingCap, initializeRostersFromDraft).
   _bindManualEditActions(container, season) {
+    container.querySelectorAll('[data-manual-action="cancelProposal"]').forEach(btn => { btn.onclick = () => { this._manualProposal = null; AdminApp.renderView('roster'); }; });
+    container.querySelectorAll('[data-manual-action="commitProposal"]').forEach(btn => { btn.onclick = () => this._commitManualProposal(season); });
     container.querySelectorAll('[data-manual-action="openAdd"]').forEach(btn => {
       btn.onclick = () => {
+        this._manualProposal = null;
         this._manualAddTarget = btn.dataset.participantId;
         this._manualReplaceOutgoing = null;
         this._manualFillSlot = null;
@@ -722,6 +729,7 @@ const AdminRosterView = {
 
     container.querySelectorAll('[data-manual-action="fillSlot"]').forEach(btn => {
       btn.onclick = () => {
+        this._manualProposal = null;
         this._manualAddTarget = btn.dataset.participantId;
         this._manualReplaceOutgoing = null;
         this._manualFillSlot = Number(btn.dataset.draftSlot);
@@ -735,6 +743,7 @@ const AdminRosterView = {
 
     container.querySelectorAll('[data-manual-action="replace"]').forEach(btn => {
       btn.onclick = () => {
+        this._manualProposal = null;
         this._manualAddTarget = btn.dataset.participantId;
         this._manualReplaceOutgoing = btn.dataset.playerId;
         this._manualFillSlot = null;
@@ -881,7 +890,7 @@ const AdminRosterView = {
     container.querySelector('[data-manual-action="cancelTransfer"]')?.addEventListener('click', () => { this._manualTransferOwner = null; AdminApp.renderView('roster'); });
     container.querySelector('[data-manual-action="confirmTransfer"]')?.addEventListener('click', () => {
       const owner = this._manualTransferOwner;
-      try { AuthBoundary.requireAuth(); AdminActions.manualSignPlayerToRoster(season.id, owner.destinationId, owner.playerId, true, null, owner.id); showToast('Player transferred and signed.', 'success'); this._manualTransferOwner = null; this._closeManualPicker(); AdminApp.renderView('roster'); }
+      try { AuthBoundary.requireAuth(); this._stageManualProposal({ kind: this._manualFillSlot != null ? 'fill' : 'add', seasonId: season.id, participantId: owner.destinationId, incomingPlayerId: owner.playerId, targetDraftSlot: this._manualFillSlot, transferOwnerId: owner.id }); }
       catch (e) { this._manualTransferOwner = null; showToast(e.message, 'error'); AdminApp.renderView('roster'); }
     });
     container.querySelectorAll('[data-manual-action="confirmSign"]').forEach(btn => {
@@ -889,12 +898,7 @@ const AdminRosterView = {
         AuthBoundary.requireAuth();
         try {
           const targetSlot = btn.dataset.draftSlot != null ? Number(btn.dataset.draftSlot) : null;
-          AdminActions.manualSignPlayerToRoster(season.id, btn.dataset.participantId, btn.dataset.playerId, false, targetSlot);
-          showToast(targetSlot != null ? `Player signed to Pick #${targetSlot}.` : 'Player signed to roster.', 'success');
-          this._manualAddTarget = null;
-          this._manualFillSlot = null;
-          this._manualSearch = '';
-          AdminApp.renderView('roster');
+          this._stageManualProposal({ kind: targetSlot != null ? 'fill' : 'add', seasonId: season.id, participantId: btn.dataset.participantId, incomingPlayerId: btn.dataset.playerId, targetDraftSlot: targetSlot });
         } catch (e) {
           showToast(e.message, 'error');
         }
@@ -905,15 +909,7 @@ const AdminRosterView = {
       btn.onclick = () => {
         AuthBoundary.requireAuth();
         try {
-          AdminActions.manualReplacePlayerOnRoster(
-            season.id, btn.dataset.participantId, this._manualReplaceOutgoing, btn.dataset.playerId
-          );
-          showToast('Player replaced on roster — original draft-pick slot preserved.', 'success');
-          this._manualAddTarget = null;
-          this._manualReplaceOutgoing = null;
-          this._manualFillSlot = null;
-          this._manualSearch = '';
-          AdminApp.renderView('roster');
+          this._stageManualProposal({ kind: 'replace', seasonId: season.id, participantId: btn.dataset.participantId, outgoingPlayerId: this._manualReplaceOutgoing, incomingPlayerId: btn.dataset.playerId });
         } catch (e) {
           showToast(e.message, 'error');
         }
@@ -958,10 +954,119 @@ const AdminRosterView = {
     try {
       const selectedPlayer = LeagueData.getPlayer(this._manualSelectedPlayer, season.id);
       if (!selectedPlayer?.id) throw new Error('Select an available player first.');
-      AdminActions.manualReplacePlayerOnRoster(season.id, this._manualAddTarget, this._manualReplaceOutgoing, selectedPlayer.id);
-      showToast('Player replaced — original draft-pick slot preserved.', 'success');
-      this._closeManualPicker(); AdminApp.renderView('roster');
+      this._stageManualProposal({ kind: 'replace', seasonId: season.id, participantId: this._manualAddTarget, outgoingPlayerId: this._manualReplaceOutgoing, incomingPlayerId: selectedPlayer.id });
     } catch (e) { showToast(e.message, 'error'); }
+  },
+
+  _manualRosterFingerprint(seasonId, proposal = null) {
+    const season = LeagueData.getSeason(seasonId);
+    const playerSnapshot = playerId => {
+      if (!playerId) return null;
+      const player = LeagueData.getPlayer(playerId, seasonId);
+      return player ? { id: player.id, name: player.name ?? null, overall: player.overall ?? null,
+        position: player.position ?? null, team: player.team ?? null, pool: player.pool ?? null } : null;
+    };
+    return JSON.stringify({ cap: season?.ratingCap ?? 875,
+      incomingPlayer: playerSnapshot(proposal?.incomingPlayerId),
+      outgoingPlayer: playerSnapshot(proposal?.outgoingPlayerId), summary: LeagueData.getRosterSummary(seasonId).map(s => ({
+      participantId: s.participant.id,
+      participantName: s.participant.name,
+      entries: s.rosterEntries.map(e => ({ playerId: e.playerId, source: e.source, draftSlot: e.draftSlot,
+        displayPickNumber: e.displayPickNumber, classificationSourcePlayerId: e.classificationSourcePlayerId,
+        effectivePosition: e.effectivePosition, privilegeType: e.privilegeType || null,
+        isJoker: !!e.isJoker, jokerPosition: e.jokerPosition || null,
+        jokerOriginalPosition: e.jokerOriginalPosition || null,
+        overall: e.player?.overall ?? null, name: e.player?.name ?? null,
+        position: e.player?.position ?? null, team: e.player?.team ?? null, pool: e.player?.pool ?? null }))
+    })) });
+  },
+
+  _stageManualProposal(proposal) {
+    this._manualProposal = { ...proposal, fingerprint: this._manualRosterFingerprint(proposal.seasonId, proposal) };
+    this._manualTransferOwner = null;
+    this._closeManualPicker();
+    AdminApp.renderView('roster');
+  },
+
+  _manualProjection(proposal) {
+    const summaries = LeagueData.getRosterSummary(proposal.seasonId);
+    const teams = summaries.map(s => ({ participant: s.participant, before: s.rosterEntries.map(e => ({...e})), after: s.rosterEntries.map(e => ({...e})), cap: s.ratingCap ?? LeagueData.getSeason(proposal.seasonId)?.ratingCap ?? 875 }));
+    const team = id => teams.find(t => t.participant.id === id);
+    const remove = (t, id) => { const i=t?.after.findIndex(e=>(e.playerId||e.player?.id)===id && e.player); if(i==null || i<0)return false; const e=t.after[i]; if(e.draftSlot!=null)t.after[i]={source:'empty',playerId:null,player:null,draftSlot:e.draftSlot}; else t.after.splice(i,1); return true; };
+    const p = proposal, dest = team(p.participantId); if (!dest) return null;
+    if (p.kind === 'remove') { if (!remove(dest,p.outgoingPlayerId)) return null; }
+    else {
+      const incoming = LeagueData.getPlayer(p.incomingPlayerId,p.seasonId); if (!incoming?.id) return null;
+      const ownerTeam = teams.find(t=>t.after.some(e=>(e.playerId||e.player?.id)===incoming.id&&e.player)) || null;
+      const actualOwner = ownerTeam?.participant.id || null;
+      if (actualOwner !== (p.transferOwnerId || null)) return null;
+      const source = ownerTeam
+        ? ((ownerTeam.after.find(e => (e.playerId || e.player?.id) === incoming.id)?.source === 'manual')
+          ? 'signed'
+          : ownerTeam.after.find(e => (e.playerId || e.player?.id) === incoming.id)?.source)
+        : 'signed';
+      const entry = { source, playerId:incoming.id, player:incoming, effectivePosition:incoming.position || null, isJoker:false, jokerPosition:null, privilegeType:null };
+      if (p.kind === 'replace') {
+        const i=dest.after.findIndex(e=>(e.playerId||e.player?.id)===p.outgoingPlayerId&&e.player); if(i<0)return null;
+        const outgoing=dest.after[i];
+        dest.after[i]={...entry,draftSlot:outgoing.draftSlot??null,displayPickNumber:outgoing.displayPickNumber??outgoing.draftSlot??null};
+      }
+      else {
+        let targetDraftSlot=p.targetDraftSlot;
+        if(targetDraftSlot==null) {
+          const vacancy=dest.after.filter(e=>e.source==='empty'&&Number.isInteger(e.draftSlot)).sort((a,b)=>a.draftSlot-b.draftSlot)[0];
+          if(vacancy) targetDraftSlot=vacancy.draftSlot;
+        }
+        if(targetDraftSlot!=null) {
+          const i=dest.after.findIndex(e=>e.source==='empty'&&e.draftSlot===targetDraftSlot); if(i<0)return null;
+          dest.after[i]={...entry,draftSlot:targetDraftSlot,displayPickNumber:targetDraftSlot};
+        } else {
+          // Keep an over-limit proposal visible so the commissioner sees why
+          // it is blocked. The write API remains responsible for rejecting it.
+          const displayPickNumber=nextManualRosterDisplayPickNumber(dest.after);
+          dest.after.push({...entry,draftSlot:null,displayPickNumber});
+        }
+      }
+      if(p.transferOwnerId && (p.transferOwnerId===p.participantId || !remove(team(p.transferOwnerId),p.incomingPlayerId))) return null;
+    }
+    const changedTeams = teams.filter(t=>JSON.stringify(t.before)!==JSON.stringify(t.after)).map(t=>({...t,
+      beforeTotal:t.before.reduce((n,e)=>n+(e.player?.overall||0),0),
+      afterTotal:t.after.reduce((n,e)=>n+(e.player?.overall||0),0),
+      activeCount:t.after.filter(e=>e.source!=='empty'&&!!(e.playerId||e.player?.id)).length
+    }));
+    changedTeams.rosterLimitExceeded = changedTeams.some(t=>t.activeCount>10);
+    return changedTeams;
+  },
+
+  _renderManualProposal(season) {
+    const p=this._manualProposal, stale=p.fingerprint!==this._manualRosterFingerprint(season.id,p), teams=stale?null:this._manualProjection(p);
+    const title=p.kind==='remove'?'Remove player':p.kind==='replace'?'Replace player':p.kind==='fill'?'Fill draft slot':'Add player';
+    const roster=entries=>entries.map(e=>{
+      const number=e.displayPickNumber??e.draftSlot??'—';
+      if(!e.player)return `Pick #${number} · vacant`;
+      const isJoker=e.privilegeType!=='ace'&&(e.isJoker===true||e.privilegeType==='joker');
+      const privilegeMarker=e.privilegeType==='ace'?'ACE':isJoker?'JOKER':'';
+      return `Pick #${number} · ${privilegeMarker?`<strong>${privilegeMarker}</strong> `:''}${escapeHtml(e.player.name)} · ${escapeHtml(e.effectivePosition||e.player.position||'—')} · ${e.player.overall??'—'} OVR`;
+    }).join('<br>')||'Empty';
+    const cards=teams?.map(t=>{const over=t.afterTotal>t.cap;return `<article class="rsim-card manual-roster-review-team"><h4>${escapeHtml(t.participant.name)}</h4><div class="manual-roster-review-grid"><div><strong>Current (${t.beforeTotal} OVR)</strong><p>${roster(t.before)}</p></div><div><strong>Proposed (${t.afterTotal} OVR / ${t.cap})</strong><p>${roster(t.after)}</p>${over?'<strong role="alert">Over cap: confirmation blocked</strong>':''}</div></div></article>`;}).join('')||'';
+    const rosterFull=!!teams?.rosterLimitExceeded;
+    return `<section class="manual-roster-workspace" role="region" aria-label="Roster edit review"><h3>${title} preview</h3>${stale||!teams?'<p role="alert">Roster changed since this preview. Cancel and stage the operation again.</p>':''}${rosterFull?'<p role="alert">Roster is full (10 players). Confirmation is blocked.</p>':''}<div class="manual-roster-review-grid">${cards}</div><div class="rsim-actions-bar"><button class="rsim-btn" data-manual-action="cancelProposal">Cancel</button><button class="rsim-btn rsim-btn-primary" data-manual-action="commitProposal" ${stale||!teams||rosterFull||teams.some(t=>t.afterTotal>t.cap)?'disabled':''}>Confirm and save</button></div></section>`;
+  },
+
+  async _commitManualProposal(season) {
+    const p=this._manualProposal;
+    if(!p || p.fingerprint!==this._manualRosterFingerprint(season.id,p)){showToast('Roster or player data changed since preview. Stage the operation again.','error');AdminApp.renderView('roster');return;}
+    const projections=this._manualProjection(p); if(!projections || projections.rosterLimitExceeded || projections.some(t=>t.afterTotal>t.cap)){showToast('The proposal is invalid, exceeds the roster limit, or exceeds the roster rating cap.','error');return;}
+    try {
+      AuthBoundary.requireAuth();
+      await (ActiveSync.waitForPendingSave?.() ?? Promise.resolve());
+      if(p.fingerprint!==this._manualRosterFingerprint(season.id,p)) throw new Error('Roster or player data changed before confirmation. Stage the operation again.');
+      if(p.kind==='remove') AdminActions.manualRemovePlayerFromRoster(p.seasonId,p.participantId,p.outgoingPlayerId);
+      else if(p.kind==='replace') AdminActions.manualReplacePlayerOnRoster(p.seasonId,p.participantId,p.outgoingPlayerId,p.incomingPlayerId,p.transferOwnerId?{transferOwnerId:p.transferOwnerId}:{});
+      else AdminActions.manualSignPlayerToRoster(p.seasonId,p.participantId,p.incomingPlayerId,!!p.transferOwnerId,p.targetDraftSlot??null,p.transferOwnerId??null);
+      await ActiveSync.waitForPendingSave();
+      this._manualProposal=null; showToast('Roster change saved.','success'); AdminApp.renderView('roster');
+    } catch(e) { this._manualProposal=null; showToast(e.message,'error'); AdminApp.renderView('roster'); }
   },
 
   _requestManualSign(seasonId) {
@@ -981,14 +1086,7 @@ const AdminRosterView = {
       AdminApp.renderView('roster');
       return;
     }
-    try {
-      AuthBoundary.requireAuth();
-      AdminActions.manualSignPlayerToRoster(seasonId, this._manualAddTarget, selected.id, false, this._manualFillSlot);
-      showToast(this._manualFillSlot != null ? `Player signed to draft slot #${this._manualFillSlot}.` : 'Player signed to roster.', 'success');
-      this._manualTransferOwner = null;
-      this._closeManualPicker();
-      AdminApp.renderView('roster');
-    } catch (e) { showToast(e.message, 'error'); }
+    this._stageManualProposal({ kind: this._manualFillSlot != null ? 'fill' : 'add', seasonId, participantId: this._manualAddTarget, incomingPlayerId: selected.id, targetDraftSlot: this._manualFillSlot });
   },
 
   _requestManualReplace(seasonId) {
@@ -996,7 +1094,7 @@ const AdminRosterView = {
     if (!selected?.id) { showToast('Select a player first.', 'error'); return; }
     const candidate = this._getManualReplaceCandidates(seasonId, selected.pool).find(p => p.id === selected.id);
     if (!candidate) { showToast('That player is no longer available for this replacement.', 'error'); return; }
-    if (!candidate.ownerId) { this._confirmManualReplace(LeagueData.getSeason(seasonId) || LeagueData.getCurrentSeason()); return; }
+    if (!candidate.ownerId) { this._stageManualProposal({ kind: 'replace', seasonId, participantId: this._manualAddTarget, outgoingPlayerId: this._manualReplaceOutgoing, incomingPlayerId: selected.id }); return; }
     const destination = LeagueData.getRosterSummary(seasonId).find(s => s.participant.id === this._manualAddTarget)?.participant;
     this._manualTransferOwner = {
       playerId: selected.id,
@@ -1013,23 +1111,7 @@ const AdminRosterView = {
     if (!transfer || transfer.playerId !== this._manualSelectedPlayer) return;
     try {
       AuthBoundary.requireAuth();
-      if (!this._manualReplaceOutgoing) {
-        AdminActions.manualSignPlayerToRoster(
-          seasonId, transfer.destinationId, transfer.playerId, true, this._manualFillSlot, transfer.ownerId
-        );
-        showToast(this._manualFillSlot != null
-          ? `Player transferred and signed to draft slot #${this._manualFillSlot}.`
-          : 'Player transferred and signed.', 'success');
-      } else {
-        AdminActions.manualReplacePlayerOnRoster(
-          seasonId, transfer.destinationId, this._manualReplaceOutgoing, transfer.playerId,
-          { transferOwnerId: transfer.ownerId }
-        );
-        showToast('Player transferred and signed — original draft-pick slots preserved.', 'success');
-      }
-      this._manualTransferOwner = null;
-      this._closeManualPicker();
-      AdminApp.renderView('roster');
+      this._stageManualProposal({ kind: this._manualReplaceOutgoing ? 'replace' : this._manualFillSlot != null ? 'fill' : 'add', seasonId, participantId: transfer.destinationId, outgoingPlayerId: this._manualReplaceOutgoing, incomingPlayerId: transfer.playerId, targetDraftSlot: this._manualFillSlot, transferOwnerId: transfer.ownerId });
     } catch (e) { showToast(e.message, 'error'); }
   },
 
@@ -1174,10 +1256,8 @@ const AdminRosterView = {
     document.getElementById('manualRemoveConfirmBtn').onclick = () => {
       AuthBoundary.requireAuth();
       try {
-        AdminActions.manualRemovePlayerFromRoster(season.id, participantId, playerId);
-        showToast(`${playerName || 'Player'} removed and returned to the available pool.`, 'success');
+        this._stageManualProposal({ kind: 'remove', seasonId: season.id, participantId, outgoingPlayerId: playerId, outgoingName: playerName });
         close();
-        AdminApp.renderView('roster');
       } catch (e) {
         showToast(e.message, 'error');
         close();
