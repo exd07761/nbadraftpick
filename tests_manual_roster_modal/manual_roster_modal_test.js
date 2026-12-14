@@ -844,6 +844,84 @@ assert.ok(domToasts.some(toast => toast.type === 'error' && /cloud save could no
 assert.ok(!domToasts.some(toast => toast.type === 'success'), 'save failure never reports success');
 domSyncWait.rejectAt = null;
 
+// Player snapshots are season scoped and part of the staged proposal
+// fingerprint, even when an incoming free agent is not on any roster.
+for (const [field, changedValue] of [['overall', freeAgent.overall + 1], ['position', 'C']]) {
+  const originalValue = freeAgent[field];
+  const signCountBeforePlayerChange = domSignCalls.length;
+  domView._stageManualProposal({ kind: 'add', seasonId: 'season-id', participantId: 'destination-id', incomingPlayerId: freeAgent.id });
+  const stagedPlayerProposal = domView._manualProposal;
+  freeAgent[field] = changedValue;
+  assert.notEqual(stagedPlayerProposal.fingerprint, domView._manualRosterFingerprint('season-id', stagedPlayerProposal),
+    `incoming free-agent ${field} changes invalidate a staged preview`);
+  await domView._commitManualProposal({ id: 'season-id' });
+  assert.equal(domSignCalls.length, signCountBeforePlayerChange, `incoming free-agent ${field} change is rejected before signing`);
+  freeAgent[field] = originalValue;
+  domView._manualProposal = null;
+}
+
+domView._stageManualProposal({ kind: 'replace', seasonId: 'season-id', participantId: 'current-owner-id',
+  outgoingPlayerId: ownedPlayer.id, incomingPlayerId: freeAgent.id });
+const outgoingSnapshotProposal = domView._manualProposal;
+const originalOutgoingTeam = ownedPlayer.team;
+ownedPlayer.team = 'Changed Team';
+assert.notEqual(outgoingSnapshotProposal.fingerprint, domView._manualRosterFingerprint('season-id', outgoingSnapshotProposal),
+  'outgoing player changes invalidate a staged replacement preview');
+await domView._commitManualProposal({ id: 'season-id' });
+assert.equal(domReplaceCalls.length, 0, 'outgoing player changes are rejected before replacement');
+ownedPlayer.team = originalOutgoingTeam;
+domView._manualProposal = null;
+
+// The preview enforces the same ten active-player ceiling as the sign API.
+const priorDestinationEntries = destinationSummary.rosterEntries;
+const makeRosterEntries = activeCount => Array.from({ length: activeCount }, (_, i) => {
+  const player = { id: `capacity-${i}`, name: `Capacity ${i}`, overall: 70, position: 'SG' };
+  return { playerId: player.id, source: 'signed', player, displayPickNumber: i + 1 };
+});
+destinationSummary.rosterEntries = makeRosterEntries(10);
+domView._stageManualProposal({ kind: 'add', seasonId: 'season-id', participantId: 'destination-id', incomingPlayerId: freeAgent.id });
+let capacityMarkup = domView._renderManualProposal({ id: 'season-id' });
+assert.match(capacityMarkup, /Roster is full \(10 players\)\. Confirmation is blocked\./);
+assert.match(capacityMarkup, /data-manual-action="commitProposal" disabled/,
+  'adding to a full roster disables confirmation');
+const signCountBeforeFullAdd = domSignCalls.length;
+await domView._commitManualProposal({ id: 'season-id' });
+assert.equal(domSignCalls.length, signCountBeforeFullAdd, 'adding to a full roster is rejected before the write API');
+domView._manualProposal = null;
+
+destinationSummary.rosterEntries = [...makeRosterEntries(9), { source: 'empty', playerId: null, player: null, draftSlot: 10 }];
+const vacancyAdd = domView._manualProjection({ kind: 'add', seasonId: 'season-id', participantId: 'destination-id', incomingPlayerId: freeAgent.id });
+assert.ok(vacancyAdd && !vacancyAdd.rosterLimitExceeded, 'an addition that fills an available vacancy remains valid');
+const fillVacancy = domView._manualProjection({ kind: 'fill', seasonId: 'season-id', participantId: 'destination-id', incomingPlayerId: freeAgent.id, targetDraftSlot: 10 });
+assert.ok(fillVacancy && !fillVacancy.rosterLimitExceeded, 'filling the requested existing vacancy remains valid');
+destinationSummary.rosterEntries = makeRosterEntries(10);
+const replacementAtLimit = domView._manualProjection({ kind: 'replace', seasonId: 'season-id', participantId: 'destination-id',
+  outgoingPlayerId: destinationSummary.rosterEntries[0].playerId, incomingPlayerId: freeAgent.id });
+assert.ok(replacementAtLimit && !replacementAtLimit.rosterLimitExceeded, 'replacing an existing player at the limit remains valid');
+
+// A transfer counts against the destination's projected active count, while
+// an existing vacancy keeps the transfer within the limit.
+ownerSummary.rosterEntries = [{ playerId: ownedPlayer.id, source: 'draft', draftSlot: 2, player: ownedPlayer }];
+const fullTransfer = domView._manualProjection({ kind: 'add', seasonId: 'season-id', participantId: 'destination-id',
+  incomingPlayerId: ownedPlayer.id, transferOwnerId: 'current-owner-id' });
+assert.equal(fullTransfer.rosterLimitExceeded, true, 'transfer into a full destination is blocked');
+domView._stageManualProposal({ kind: 'add', seasonId: 'season-id', participantId: 'destination-id',
+  incomingPlayerId: ownedPlayer.id, transferOwnerId: 'current-owner-id' });
+capacityMarkup = domView._renderManualProposal({ id: 'season-id' });
+assert.match(capacityMarkup, /Roster is full \(10 players\)\. Confirmation is blocked\./,
+  'full destination transfer explains why confirmation is blocked');
+assert.match(capacityMarkup, /data-manual-action="commitProposal" disabled/,
+  'full destination transfer disables confirmation');
+domView._manualProposal = null;
+destinationSummary.rosterEntries = [...makeRosterEntries(9), { source: 'empty', playerId: null, player: null, draftSlot: 10 }];
+const vacancyTransfer = domView._manualProjection({ kind: 'add', seasonId: 'season-id', participantId: 'destination-id',
+  incomingPlayerId: ownedPlayer.id, transferOwnerId: 'current-owner-id' });
+assert.ok(vacancyTransfer && !vacancyTransfer.rosterLimitExceeded, 'transfer into a destination with a vacancy remains valid');
+ownerSummary.rosterEntries = [{ player: ownedPlayer, playerId: ownedPlayer.id, source: 'draft', draftSlot: 2 },
+  { player: ownedGreenPlayer, playerId: ownedGreenPlayer.id, source: 'signed', draftSlot: null }];
+destinationSummary.rosterEntries = priorDestinationEntries;
+domView._manualProposal = null;
+
 dom.window.close();
 console.log('Manual roster picker, cap override, slot fill/transfer, and draft-history regression checks passed.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

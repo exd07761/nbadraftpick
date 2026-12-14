@@ -958,9 +958,17 @@ const AdminRosterView = {
     } catch (e) { showToast(e.message, 'error'); }
   },
 
-  _manualRosterFingerprint(seasonId) {
+  _manualRosterFingerprint(seasonId, proposal = null) {
     const season = LeagueData.getSeason(seasonId);
-    return JSON.stringify({ cap: season?.ratingCap ?? 875, summary: LeagueData.getRosterSummary(seasonId).map(s => ({
+    const playerSnapshot = playerId => {
+      if (!playerId) return null;
+      const player = LeagueData.getPlayer(playerId, seasonId);
+      return player ? { id: player.id, name: player.name ?? null, overall: player.overall ?? null,
+        position: player.position ?? null, team: player.team ?? null, pool: player.pool ?? null } : null;
+    };
+    return JSON.stringify({ cap: season?.ratingCap ?? 875,
+      incomingPlayer: playerSnapshot(proposal?.incomingPlayerId),
+      outgoingPlayer: playerSnapshot(proposal?.outgoingPlayerId), summary: LeagueData.getRosterSummary(seasonId).map(s => ({
       participantId: s.participant.id,
       participantName: s.participant.name,
       entries: s.rosterEntries.map(e => ({ playerId: e.playerId, source: e.source, draftSlot: e.draftSlot,
@@ -974,7 +982,7 @@ const AdminRosterView = {
   },
 
   _stageManualProposal(proposal) {
-    this._manualProposal = { ...proposal, fingerprint: this._manualRosterFingerprint(proposal.seasonId) };
+    this._manualProposal = { ...proposal, fingerprint: this._manualRosterFingerprint(proposal.seasonId, proposal) };
     this._manualTransferOwner = null;
     this._closeManualPicker();
     AdminApp.renderView('roster');
@@ -1013,17 +1021,25 @@ const AdminRosterView = {
           const i=dest.after.findIndex(e=>e.source==='empty'&&e.draftSlot===targetDraftSlot); if(i<0)return null;
           dest.after[i]={...entry,draftSlot:targetDraftSlot,displayPickNumber:targetDraftSlot};
         } else {
-          const displayPickNumber=nextManualRosterDisplayPickNumber(dest.after); if(displayPickNumber==null)return null;
+          // Keep an over-limit proposal visible so the commissioner sees why
+          // it is blocked. The write API remains responsible for rejecting it.
+          const displayPickNumber=nextManualRosterDisplayPickNumber(dest.after);
           dest.after.push({...entry,draftSlot:null,displayPickNumber});
         }
       }
       if(p.transferOwnerId && (p.transferOwnerId===p.participantId || !remove(team(p.transferOwnerId),p.incomingPlayerId))) return null;
     }
-    return teams.filter(t=>JSON.stringify(t.before)!==JSON.stringify(t.after)).map(t=>({...t,beforeTotal:t.before.reduce((n,e)=>n+(e.player?.overall||0),0),afterTotal:t.after.reduce((n,e)=>n+(e.player?.overall||0),0)}));
+    const changedTeams = teams.filter(t=>JSON.stringify(t.before)!==JSON.stringify(t.after)).map(t=>({...t,
+      beforeTotal:t.before.reduce((n,e)=>n+(e.player?.overall||0),0),
+      afterTotal:t.after.reduce((n,e)=>n+(e.player?.overall||0),0),
+      activeCount:t.after.filter(e=>e.source!=='empty'&&!!(e.playerId||e.player?.id)).length
+    }));
+    changedTeams.rosterLimitExceeded = changedTeams.some(t=>t.activeCount>10);
+    return changedTeams;
   },
 
   _renderManualProposal(season) {
-    const p=this._manualProposal, stale=p.fingerprint!==this._manualRosterFingerprint(season.id), teams=stale?null:this._manualProjection(p);
+    const p=this._manualProposal, stale=p.fingerprint!==this._manualRosterFingerprint(season.id,p), teams=stale?null:this._manualProjection(p);
     const title=p.kind==='remove'?'Remove player':p.kind==='replace'?'Replace player':p.kind==='fill'?'Fill draft slot':'Add player';
     const roster=entries=>entries.map(e=>{
       const number=e.displayPickNumber??e.draftSlot??'—';
@@ -1033,17 +1049,18 @@ const AdminRosterView = {
       return `Pick #${number} · ${privilegeMarker?`<strong>${privilegeMarker}</strong> `:''}${escapeHtml(e.player.name)} · ${escapeHtml(e.effectivePosition||e.player.position||'—')} · ${e.player.overall??'—'} OVR`;
     }).join('<br>')||'Empty';
     const cards=teams?.map(t=>{const over=t.afterTotal>t.cap;return `<article class="rsim-card manual-roster-review-team"><h4>${escapeHtml(t.participant.name)}</h4><div class="manual-roster-review-grid"><div><strong>Current (${t.beforeTotal} OVR)</strong><p>${roster(t.before)}</p></div><div><strong>Proposed (${t.afterTotal} OVR / ${t.cap})</strong><p>${roster(t.after)}</p>${over?'<strong role="alert">Over cap: confirmation blocked</strong>':''}</div></div></article>`;}).join('')||'';
-    return `<section class="manual-roster-workspace" role="region" aria-label="Roster edit review"><h3>${title} preview</h3>${stale||!teams?'<p role="alert">Roster changed since this preview. Cancel and stage the operation again.</p>':''}<div class="manual-roster-review-grid">${cards}</div><div class="rsim-actions-bar"><button class="rsim-btn" data-manual-action="cancelProposal">Cancel</button><button class="rsim-btn rsim-btn-primary" data-manual-action="commitProposal" ${stale||!teams||teams.some(t=>t.afterTotal>t.cap)?'disabled':''}>Confirm and save</button></div></section>`;
+    const rosterFull=!!teams?.rosterLimitExceeded;
+    return `<section class="manual-roster-workspace" role="region" aria-label="Roster edit review"><h3>${title} preview</h3>${stale||!teams?'<p role="alert">Roster changed since this preview. Cancel and stage the operation again.</p>':''}${rosterFull?'<p role="alert">Roster is full (10 players). Confirmation is blocked.</p>':''}<div class="manual-roster-review-grid">${cards}</div><div class="rsim-actions-bar"><button class="rsim-btn" data-manual-action="cancelProposal">Cancel</button><button class="rsim-btn rsim-btn-primary" data-manual-action="commitProposal" ${stale||!teams||rosterFull||teams.some(t=>t.afterTotal>t.cap)?'disabled':''}>Confirm and save</button></div></section>`;
   },
 
   async _commitManualProposal(season) {
     const p=this._manualProposal;
-    if(!p || p.fingerprint!==this._manualRosterFingerprint(season.id)){showToast('Roster changed since preview. Stage the operation again.','error');AdminApp.renderView('roster');return;}
-    const projections=this._manualProjection(p); if(!projections || projections.some(t=>t.afterTotal>t.cap)){showToast('The proposal is invalid or exceeds the roster rating cap.','error');return;}
+    if(!p || p.fingerprint!==this._manualRosterFingerprint(season.id,p)){showToast('Roster or player data changed since preview. Stage the operation again.','error');AdminApp.renderView('roster');return;}
+    const projections=this._manualProjection(p); if(!projections || projections.rosterLimitExceeded || projections.some(t=>t.afterTotal>t.cap)){showToast('The proposal is invalid, exceeds the roster limit, or exceeds the roster rating cap.','error');return;}
     try {
       AuthBoundary.requireAuth();
       await (ActiveSync.waitForPendingSave?.() ?? Promise.resolve());
-      if(p.fingerprint!==this._manualRosterFingerprint(season.id)) throw new Error('Roster changed before confirmation. Stage the operation again.');
+      if(p.fingerprint!==this._manualRosterFingerprint(season.id,p)) throw new Error('Roster or player data changed before confirmation. Stage the operation again.');
       if(p.kind==='remove') AdminActions.manualRemovePlayerFromRoster(p.seasonId,p.participantId,p.outgoingPlayerId);
       else if(p.kind==='replace') AdminActions.manualReplacePlayerOnRoster(p.seasonId,p.participantId,p.outgoingPlayerId,p.incomingPlayerId,p.transferOwnerId?{transferOwnerId:p.transferOwnerId}:{});
       else AdminActions.manualSignPlayerToRoster(p.seasonId,p.participantId,p.incomingPlayerId,!!p.transferOwnerId,p.targetDraftSlot??null,p.transferOwnerId??null);
