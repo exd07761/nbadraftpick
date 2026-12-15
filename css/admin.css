@@ -1150,6 +1150,7 @@ select.input { cursor: pointer; }
 
 .draft-joker-toggle span { display: grid; gap: .2rem; }
 .draft-joker-toggle small { color: var(--text-muted, #667085); font-size: .82rem; line-height: 1.35; }
+[hidden] { display: none !important; }
 .draft-effective-position { display: grid; gap: .4rem; margin: .75rem 0; }
 .draft-effective-position select { width: 100%; }
 .draft-position-summary { margin: .5rem 0; padding: .65rem .8rem; border-radius: .5rem; background: var(--surface-2, #f2f4f7); font-weight: 700; }

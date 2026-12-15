@@ -5,9 +5,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { JSDOM } = require('jsdom');
+const css = fs.readFileSync(path.join(__dirname, '..', 'css', 'admin.css'), 'utf8');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'js', 'admin', 'draft.js'), 'utf8');
 const dom = new JSDOM('<!doctype html><body></body>');
+const style = dom.window.document.createElement('style');
+style.textContent = css;
+dom.window.document.head.appendChild(style);
 const player = { id: 'next', name: 'Next Player', position: 'PG', overall: 97, pool: 'green' };
 const submitted = [];
 let toastMessage = '';
@@ -53,9 +57,23 @@ for (const privilegeType of ['ace', 'joker']) {
   assert.equal(standard.checked, true);
   const positionWrap = dom.window.document.getElementById('draftEffectivePositionWrap');
   assert.equal(positionWrap.hidden, true, 'standard pick hides position selection');
-  choice.checked = true;
-  choice.dispatchEvent(new dom.window.Event('change'));
-  assert.equal(positionWrap.hidden, false, `${privilegeType} pick shows position selection`);
+  assert.equal(dom.window.getComputedStyle(positionWrap).display, 'none', 'CSS keeps hidden position selection out of layout');
+  const standardConfirm = dom.window.document.getElementById('modalConfirmBtn');
+  assert.equal(standardConfirm.disabled, false, 'standard pick does not require a position selection');
+  positionWrap.querySelector('select').value = 'C';
+  standardConfirm.click();
+  assert.equal(submitted.at(-1).options, null, 'standard pick submits no effective position or privilege options');
+  assert.equal(submitted.at(-1).playerId, player.id);
+  context.draftView._openDraftConfirm(season, player);
+  const inputsAfterReopen = [...dom.window.document.querySelectorAll('input[name="draftPrivilege"]')];
+  const standardAfterReopen = inputsAfterReopen.find(input => input.value === 'none');
+  const choiceAfterReopen = inputsAfterReopen.find(input => input.value === privilegeType);
+  const positionWrapAfterReopen = dom.window.document.getElementById('draftEffectivePositionWrap');
+  assert.equal(standardAfterReopen.checked, true);
+  choiceAfterReopen.checked = true;
+  choiceAfterReopen.dispatchEvent(new dom.window.Event('change'));
+  assert.equal(positionWrapAfterReopen.hidden, false, `${privilegeType} selection shows selector after switching from Standard`);
+  assert.notEqual(dom.window.getComputedStyle(positionWrapAfterReopen).display, 'none');
   const positionSelect = dom.window.document.getElementById('draftEffectivePosition');
   positionSelect.value = 'SF';
   positionSelect.dispatchEvent(new dom.window.Event('change'));
@@ -78,8 +96,8 @@ for (const privilegeType of ['ace', 'joker']) {
   assert.match(toastMessage, new RegExp(`${privilegeType === 'ace' ? 'Ace' : 'Joker'} Pick`));
 }
 
-assert.deepEqual(submitted.map(entry => entry.options?.privilegeType), ['ace', 'joker']);
-assert.deepEqual(submitted.map(entry => entry.options?.effectivePosition), ['SF', 'SF']);
+assert.deepEqual(submitted.map(entry => entry.options?.privilegeType), [undefined, 'ace', undefined, 'joker']);
+assert.deepEqual(submitted.map(entry => entry.options?.effectivePosition), [undefined, 'SF', undefined, 'SF']);
 
 // Position changes re-render the preview without counting the selected player twice.
 context.draftView._openDraftConfirm(season, player);
