@@ -614,6 +614,7 @@ const AdminDraftView = {
     const updateConfirmLabel = () => {
       const selected = privilegeInputs.find(input => input.checked)?.value || 'none';
       const privileged = selected === 'ace' || selected === 'joker';
+      if (!privileged && positionSelect) positionSelect.value = '';
       const position = positionSelect?.value || '';
       confirmBtn.textContent = selected === 'ace' ? 'Ace Pick' : selected === 'joker' ? 'Joker Pick' : 'Standard Pick';
       positionWrap.hidden = !privileged;
@@ -632,13 +633,14 @@ const AdminDraftView = {
     document.getElementById('modalConfirmBtn').onclick = () => {
       AuthBoundary.requireAuth();
       const privilegeType = privilegeInputs.find(input => input.checked)?.value;
-      const effectivePosition = positionSelect?.value;
+      const privileged = privilegeType === 'joker' || privilegeType === 'ace';
+      const effectivePosition = privileged ? positionSelect?.value : undefined;
       if ((privilegeType === 'joker' || privilegeType === 'ace') && !effectivePosition) {
         showToast('Select a position for this privileged pick.', 'error');
         return;
       }
       try {
-        AdminActions.makeDraftPick(season.id, player.id, privilegeType && privilegeType !== 'none' ? { privilegeType, effectivePosition, actor: AuthBoundary.getCurrentUser()?.username || null } : undefined);
+        AdminActions.makeDraftPick(season.id, player.id, privileged ? { privilegeType, effectivePosition, actor: AuthBoundary.getCurrentUser()?.username || null } : undefined);
         showToast(`${player.name} drafted${privilegeType && privilegeType !== 'none' ? ` with ${privilegeType === 'ace' ? 'Ace' : 'Joker'} Pick` : ''}.`, 'success');
         this._filter = ''; // clear search so the next view starts fresh
         close();
